@@ -21,7 +21,7 @@ export function createControlsCore(options = {}) {
   let pendingKind = null;
   let updatedAt = null;
   let daemonDown = false;
-  let settings = null; // HF14: { busy_strict, auto_switch } from /control/settings
+  let settings = null; // HF14: { busy_strict, auto_switch, default_engine, catalog } from /control/settings
   let settingsError = null;
   let updateMessage = null;
   let pollTimer = null;
@@ -145,6 +145,26 @@ export function createControlsCore(options = {}) {
   // null and is surfaced through settingsError, never daemonDown). Also
   // marks the core as running so late replies are not discarded — the
   // component may call it before start().
+  // Fetch JSON, throwing an Error carrying `.code` (null when the error
+  // body is not an object with a string code) on non-2xx. Used by
+  // setSetting only; loadSettings keeps its own fetch/error flow.
+  async function requestJson(url, init) {
+    const response = await fetchImpl(url, init);
+    if (!response || !response.ok) {
+      let code = null;
+      try {
+        if (response && typeof response.json === 'function') {
+          const body = await response.json();
+          if (body && typeof body === 'object' && typeof body.code === 'string') code = body.code;
+        }
+      } catch { /* unparseable error body: no code */ }
+      const err = new Error('request failed');
+      err.code = code;
+      throw err;
+    }
+    return response.json();
+  }
+
   function loadSettings() {
     stopped = false;
     return Promise.resolve()
@@ -155,7 +175,12 @@ export function createControlsCore(options = {}) {
       })
       .then((value) => {
         if (stopped) return;
-        settings = { busy_strict: value.busy_strict === true, auto_switch: value.auto_switch === true };
+        settings = {
+          busy_strict: value.busy_strict === true,
+          auto_switch: value.auto_switch === true,
+          default_engine: typeof value.default_engine === 'string' && value.default_engine.length > 0 ? value.default_engine : null,
+          catalog: Array.isArray(value.catalog) ? value.catalog.filter((x) => typeof x === 'string') : []
+        };
         settingsError = null;
         emit();
       })
@@ -170,20 +195,16 @@ export function createControlsCore(options = {}) {
   // reflects the server (and its persisted conf), never an optimistic guess.
   function setSetting(name, value) {
     return Promise.resolve()
-      .then(() =>
-        fetchImpl(settingsUrl, {
+      .then(() => requestJson(settingsUrl, {
           method: 'PUT',
           cache: 'no-store',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ [name]: value })
         })
       )
-      .then((response) => {
-        if (!response || !response.ok) throw new Error('settings PUT non-2xx');
-        return loadSettings();
-      })
-      .catch(() => {
-        settingsError = `settings ${name} failed`;
+      .then(() => loadSettings())
+      .catch((err) => {
+        settingsError = err && err.code ? `settings ${name} failed: ${err.code}` : `settings ${name} failed`;
         emit();
       });
   }

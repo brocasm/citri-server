@@ -85,6 +85,9 @@
   const busyStrictOn = $derived(settings?.busy_strict === true);
   const autoSwitchOn = $derived(settings?.auto_switch === true);
   const settingsEnabled = $derived(!daemonDown);
+  const catalog = $derived(Array.isArray(settings?.catalog) ? settings.catalog : []);
+  const defaultEngine = $derived(settings?.default_engine ?? '');
+  const defaultEngineMissing = $derived(settings?.default_engine && !catalog.includes(settings.default_engine));
 
   $effect(() => {
     controls.loadSettings();
@@ -96,6 +99,12 @@
 
   function onAutoSwitchChange(next) {
     controls.setSetting('auto_switch', next).catch(() => {});
+  }
+
+  function onDefaultEngineChange(event) {
+    const select = event.currentTarget;
+    const value = select.value;
+    controls.setSetting('default_engine', value === '' ? null : value).catch(() => {}).finally(() => { select.value = defaultEngine; });
   }
 </script>
 
@@ -189,10 +198,28 @@
       ><span class="drops-knob"></span></Switch.Root>
       <span id="settings-auto-switch-label" class="text-muted">Auto-switch — load the requested engine on demand</span>
     </div>
+    <div class="controls" style="margin-top:8px; margin-bottom:0;">
+      <label for="settings-default-engine">Default engine
+        <select id="settings-default-engine"
+                aria-describedby="settings-default-engine-hint"
+                disabled={!settingsEnabled}
+                value={defaultEngine}
+                onchange={onDefaultEngineChange}>
+          <option value="">None</option>
+          {#each catalog as name (name)}
+            <option value={name}>{name}</option>
+          {/each}
+          {#if defaultEngineMissing}
+            <option value={settings.default_engine} disabled>{settings.default_engine} (not installed)</option>
+          {/if}
+        </select>
+      </label>
+    </div>
+    <p class="side-line" id="settings-default-engine-hint">Default engine — starts when citri-server next boots; not applied now. Saving replaces any multi-entry autostart list (e.g. from install --autoup). Use Engine unit + Switch to change the running engine immediately. Engines outside the two Engine unit controls (e.g. mock) start at boot but cannot be started or stopped from here.</p>
     {#if settingsErrorText}
       <p class="side-line" role="alert">{settingsErrorText}</p>
     {/if}
-    <p class="side-line">Hot toggles — applied immediately and persisted to the server conf.</p>
+    <p class="side-line">Toggles apply immediately; the default engine applies at the next citri-server start. All are persisted to the server conf.</p>
   </section>
 
   {#if confirmKind !== null}
