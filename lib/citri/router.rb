@@ -39,7 +39,7 @@ module Citri
 
       def initialize(catalog:, supervisor:, dashboard:, forwarder: nil, server_handler: nil,
                      allowed_host: nil, busy_strict: false, auto_switch: false,
-                     session: nil, settings_persist: nil,
+                     default_engine: nil, session: nil, settings_persist: nil,
                      engine_host: '127.0.0.1')
         init_allowed_hosts(allowed_host)
         @catalog = catalog
@@ -53,6 +53,8 @@ module Citri
         # tests); PUT /control/settings flips the flags and calls it.
         @busy_strict = busy_strict
         @auto_switch = auto_switch
+        # '' (and nil) normalize to nil: GET never returns ''.
+        @default_engine = default_engine.nil? || default_engine.to_s.empty? ? nil : default_engine
         @settings_persist = settings_persist
         @queued = 0
         # nil -> permissive allow-all hook (tests, T2 contract). Production
@@ -151,7 +153,7 @@ module Citri
       def settings_route(env)
         case env['REQUEST_METHOD'].to_s
         when 'GET', 'HEAD'
-          return json(200, { busy_strict: @busy_strict, auto_switch: @auto_switch })
+          return json(200, settings_payload)
         when 'PUT'
           return unsupported_media_type unless JSON_CONTENT_TYPE.match?(env['CONTENT_TYPE'].to_s)
 
@@ -164,26 +166,68 @@ module Citri
           end
           return json(400, { error: 'body must be a JSON object' }) unless parsed.is_a?(Hash)
 
+          changes = {}
           busy = parsed['busy_strict']
           auto = parsed['auto_switch']
-          return json(400, { error: 'invalid settings', code: 'invalid_settings' }) unless
-            (busy.nil? || [true, false].include?(busy)) && (auto.nil? || [true, false].include?(auto))
-
-          @busy_strict = busy if !busy.nil?
-          @auto_switch = auto if !auto.nil?
-          flags = { busy_strict: @busy_strict, auto_switch: @auto_switch }
-          if @settings_persist
+          if busy.nil? || [true, false].include?(busy)
+            changes[:busy_strict] = busy unless busy.nil?
+          else
+            return json(400, { error: 'invalid settings', code: 'invalid_settings' })
+          end
+          if auto.nil? || [true, false].include?(auto)
+            changes[:auto_switch] = auto unless auto.nil?
+          else
+            return json(400, { error: 'invalid settings', code: 'invalid_settings' })
+          end
+          # default_engine: absent = unchanged; null = clear. A string must not
+          # carry forbidden chars BEFORE trimming ('qwen4\n' would survive a
+          # strip check); empty after trim = clear; otherwise it must be a
+          # catalog name. Anything else = invalid.
+          if parsed.key?('default_engine')
+            value = parsed['default_engine']
+            if value.nil?
+              changes[:default_engine] = ''
+            elsif value.is_a?(String)
+              return json(400, { error: 'invalid settings', code: 'invalid_settings' }) if
+                value.match?(/[,'"\r\n]/)
+              stripped = value.strip
+              if stripped.empty?
+                changes[:default_engine] = ''
+              elsif @catalog.key?(stripped)
+                changes[:default_engine] = stripped
+              else
+                return json(400, { error: 'invalid settings', code: 'invalid_settings' })
+              end
+            else
+              return json(400, { error: 'invalid settings', code: 'invalid_settings' })
+            end
+          end
+          # Persist before mutating: a write failure must leave every runtime
+          # field unchanged (previously flags were flipped first).
+          if !changes.empty? && @settings_persist
             begin
-              @settings_persist.call(flags)
+              @settings_persist.call(changes)
             rescue StandardError => e
               warn("citri-server: settings persistence failed: #{e.message}")
               return json(500, { error: 'conf write failed', code: 'conf_write_failed' })
             end
           end
-          json(200, flags)
+          @busy_strict = changes[:busy_strict] if changes.key?(:busy_strict)
+          @auto_switch = changes[:auto_switch] if changes.key?(:auto_switch)
+          if changes.key?(:default_engine)
+            @default_engine = changes[:default_engine].empty? ? nil : changes[:default_engine]
+          end
+          json(200, settings_payload)
         else
           [405, { 'content-type' => 'text/plain', 'allow' => 'GET, HEAD, PUT' }, ["Method Not Allowed\n"]]
         end
+      end
+
+      # 4-key settings shape (Phase 7): catalog names sorted; default_engine
+      # is a catalog name or nil, never ''.
+      def settings_payload
+        { busy_strict: @busy_strict, auto_switch: @auto_switch,
+          default_engine: @default_engine, catalog: @catalog.keys.map(&:to_s).sort }
       end
 
       # HF15: /control/status carries per-backend ip/port/requests/uptime.

@@ -864,20 +864,29 @@ module Citri
                                      token_path: paths[:token_path], logger: $stderr,
                                      action_timeout: UPDATE_TIMEOUT + 60)
         session = Citri::Router::Session.new(token: conf.fetch('CITRI_API_KEY', '').to_s,
-                                             clock: -> { Time.now.to_i })
+                                              clock: -> { Time.now.to_i })
         catalog = Citri::Router::Catalog.discover(Config.config_dir(conf))
+        # Boot-time read (Phase 7, deviation from R-33 wording): first non-empty
+        # autoup entry is the default engine; no live conf re-read on GET.
+        default_engine = conf.fetch('CITRI_AUTOUP_BACKENDS', '').to_s.split(',').map(&:strip).reject(&:empty?).first
         persist = if conf_path
-                  ->(flags) {
-                    Config.set_key(conf_path, 'CITRI_BUSY_STRICT', flags[:busy_strict] ? 'true' : 'false')
-                    Config.set_key(conf_path, 'CITRI_AUTO_SWITCH', flags[:auto_switch] ? 'true' : 'false')
+                  ->(changes) {
+                    # ponytail: Config.set_key is atomic per key, not per batch —
+                    # a failure on a later key leaves earlier keys written while
+                    # memory stays unchanged; upgrade path is a multi-key atomic
+                    # rewrite if partial conf writes matter.
+                    Config.set_key(conf_path, 'CITRI_BUSY_STRICT', changes[:busy_strict] ? 'true' : 'false') if changes.key?(:busy_strict)
+                    Config.set_key(conf_path, 'CITRI_AUTO_SWITCH', changes[:auto_switch] ? 'true' : 'false') if changes.key?(:auto_switch)
+                    Config.set_key(conf_path, 'CITRI_AUTOUP_BACKENDS', changes[:default_engine]) if changes.key?(:default_engine)
                   }
         end
         Citri::Router::Server.new(catalog: catalog, supervisor: supervisor, dashboard: dashboard,
                                    server_handler: handler, session: session,
                                    allowed_host: conf.fetch('CITRI_ALLOWED_HOST'),
                                    busy_strict: conf.fetch('CITRI_BUSY_STRICT', 'false').to_s == 'true',
-                                   auto_switch: Config.truthy?(conf.fetch('CITRI_AUTO_SWITCH', '')),
-                                   settings_persist: persist)
+                                    auto_switch: Config.truthy?(conf.fetch('CITRI_AUTO_SWITCH', '')),
+                                    default_engine: default_engine,
+                                    settings_persist: persist)
       end
 
       # Runner adapter (Phase 5, W2-T4; W3-T2): the daemon keeps its protocol
