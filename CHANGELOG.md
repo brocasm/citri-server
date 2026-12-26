@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generating a fresh key and rotating the live credential.
 
 ### Added
+- Settings default-engine select: choose the engine started at the next citri-server boot (or None) via `CITRI_AUTOUP_BACKENDS`; `/control/settings` now exposes `default_engine` + `catalog`, and settings errors surface the server error code.
 - Info tab update button: manually install available updates for the
   dashboard, `citri` and catalog backends from RubyGems (SHA-256 verified), then
   restart the service; no background auto-update.
