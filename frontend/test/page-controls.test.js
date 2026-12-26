@@ -25,7 +25,9 @@ test('ControlsView is rendered with the controls instance', () => {
 });
 
 test('ControlsView: exactly two options qwen4 and muse, inline confirm is an alertdialog', () => {
-  const options = [...controlsView.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+  const backendSelect = controlsView.match(/<select\s+id="controls-backend-select"[\s\S]*?<\/select>/);
+  assert.ok(backendSelect, '#controls-backend-select must exist');
+  const options = [...backendSelect[0].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(options, ['qwen4', 'muse']);
   assert.match(controlsView, /role="alertdialog"/);
   assert.match(controlsView, /aria-labelledby=/);
@@ -117,6 +119,51 @@ test('ControlsView toggles read the settings flags and write through controls', 
   assert.match(controlsView, /controls\.loadSettings\(\)/);
   // The rune wrapper must forward the core method, or mount throws TypeError.
   assert.match(controlsSvelte, /loadSettings:\s*\(\)\s*=>\s*core\.loadSettings\(\)/);
+});
+
+// --- 07-default-engine: Settings default-engine select ----------------------
+test('ControlsView renders the Settings default-engine select with None first', () => {
+  const select = controlsView.match(/<select\s+id="settings-default-engine"[\s\S]*?<\/select>/);
+  assert.ok(select, '#settings-default-engine select must exist');
+  assert.match(select[0], /aria-describedby="settings-default-engine-hint"/);
+  assert.match(select[0], /disabled=\{!settingsEnabled\}/);
+  assert.match(select[0], /value=\{defaultEngine\}/);
+  assert.match(select[0], /onchange=\{onDefaultEngineChange\}/);
+  const none = select[0].indexOf('<option value="">None</option>');
+  assert.ok(none > -1, 'first option is value="" labelled None');
+  assert.match(select[0], /\{#each catalog as name \(name\)\}/);
+  assert.match(select[0], /<option value=\{name\}>\{name\}<\/option>/);
+  assert.ok(select[0].indexOf('<option value="">None</option>') < select[0].indexOf('{#each catalog'), 'None precedes dynamic catalog options');
+  assert.match(controlsView, /<label for="settings-default-engine">Default engine/);
+});
+
+test('ControlsView default-engine handler maps empty to null and resets to the server value', () => {
+  assert.match(controlsView, /function onDefaultEngineChange\(event\)/);
+  assert.match(controlsView, /controls\.setSetting\('default_engine', value === '' \? null : value\)/);
+  assert.match(controlsView, /\.catch\(\(\) => \{\}\)\.finally\(\(\) => \{ select\.value = defaultEngine; \}\)/);
+  assert.doesNotMatch(controlsView, /on:change/);
+  assert.match(controlsView, /const catalog = \$derived\(Array\.isArray\(settings\?\.catalog\) \? settings\.catalog : \[\]\)/);
+  assert.match(controlsView, /const defaultEngine = \$derived\(settings\?\.default_engine \?\? ''\)/);
+  assert.match(controlsView, /const defaultEngineMissing = \$derived\(settings\?\.default_engine && !catalog\.includes\(settings\.default_engine\)\)/);
+  assert.match(controlsView, /const settingsEnabled = \$derived\(!daemonDown\)/);
+  const settingsEnabled = controlsView.match(/const settingsEnabled = \$derived\(([^;]+)\);/);
+  assert.ok(settingsEnabled && !/busy/.test(settingsEnabled[1]), 'settingsEnabled must not be gated by busy');
+});
+
+test('ControlsView default-engine hint and bottom line are verbatim, with a disabled ghost option', () => {
+  const hint = controlsView.match(/<p class="side-line" id="settings-default-engine-hint">([\s\S]*?)<\/p>/);
+  assert.ok(hint, 'hint paragraph must exist');
+  for (const needle of ['next boots', 'multi-entry', 'mock', 'Engine unit + Switch', 'not applied now']) {
+    assert.ok(hint[1].includes(needle), `hint must contain ${needle}`);
+  }
+  assert.match(controlsView, /<option value=\{settings\.default_engine\} disabled>\{settings\.default_engine\} \(not installed\)<\/option>/);
+  assert.match(controlsView, /\{#if defaultEngineMissing\}/);
+  assert.match(controlsView, /Toggles apply immediately; the default engine applies at the next citri-server start\. All are persisted to the server conf\./);
+  assert.doesNotMatch(controlsView, /Hot toggles — applied immediately/);
+  assert.doesNotMatch(controlsView, /apply now/i);
+  const handler = controlsView.match(/function onDefaultEngineChange\(event\) \{([\s\S]*?)\n  \}/);
+  assert.ok(handler, 'onDefaultEngineChange handler must exist');
+  assert.doesNotMatch(handler[1], /openConfirm/, 'default-engine handler must not confirm');
 });
 
 // --- HF15: per-backend engine table (IP/port/requests/uptime) ---------------

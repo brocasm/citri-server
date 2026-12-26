@@ -272,7 +272,7 @@ test('loadSettings() before start() does not suppress status polling', async () 
   assert.ok(fetcher.calls.includes('/control/status'), 'status polled even after loadSettings()');
   assert.ok(core.state.data, 'status data populated');
   assert.equal(core.state.daemonDown, false);
-  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false });
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: [] });
 });
 
 test('core loads settings and exposes them via state', async () => {
@@ -292,7 +292,7 @@ test('core loads settings and exposes them via state', async () => {
   });
   core.loadSettings();
   await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: false });
+  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: false, default_engine: null, catalog: [] });
   assert.ok(fetcher.calls.some((c) => c.url === '/control/settings'));
 });
 
@@ -325,7 +325,7 @@ test('setSetting PUTs JSON then re-reads settings', async () => {
   assert.ok(put, 'a PUT to /control/settings was sent');
   assert.equal(put.init.headers['content-type'], 'application/json');
   assert.deepEqual(JSON.parse(put.init.body), { busy_strict: true });
-  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: false });
+  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: false, default_engine: null, catalog: [] });
 });
 
 test('setSetting failure surfaces an error and keeps prior settings', async () => {
@@ -353,7 +353,182 @@ test('setSetting failure surfaces an error and keeps prior settings', async () =
   await core.setSetting('busy_strict', true);
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(core.state.settingsError, 'a settings error is surfaced');
-  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false }, 'prior settings kept');
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: [] }, 'prior settings kept');
+});
+
+test('loadSettings maps default_engine and catalog from the 4-key shape', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url) {
+      fetcher.calls.push(url);
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: true, auto_switch: true, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: true, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] });
+});
+
+test('loadSettings normalizes absent/empty default_engine to null and non-array catalog to []', async () => {
+  const bodies = [
+    { busy_strict: false, auto_switch: false },
+    { busy_strict: false, auto_switch: false, default_engine: '', catalog: 'qwen4' },
+    { busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 42, null, 'qwen4'] }
+  ];
+  let index = 0;
+  const fetcher = {
+    calls: [],
+    fn(url) {
+      fetcher.calls.push(url);
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bodies[index++]) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: [] });
+  await core.loadSettings();
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: [] });
+  await core.loadSettings();
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] });
+});
+
+test("setSetting('default_engine', null) PUTs exactly {default_engine:null} then re-reads", async () => {
+  let current = { busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] };
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        current = { ...current, ...JSON.parse(init.body) };
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...current }) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...current }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('default_engine', null);
+  await new Promise((r) => setTimeout(r, 0));
+  const put = fetcher.calls.find((c) => c.url === '/control/settings' && c.init?.method === 'PUT');
+  assert.ok(put, 'a PUT to /control/settings was sent');
+  assert.deepEqual(JSON.parse(put.init.body), { default_engine: null });
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: ['muse', 'qwen4'] });
+});
+
+test('setSetting PUT failure with a code surfaces it and keeps prior settings', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        return Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: 'invalid settings', code: 'invalid_settings' }) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('default_engine', 'ghost');
+  assert.equal(core.state.settingsError, 'settings default_engine failed: invalid_settings');
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] }, 'prior settings retained');
+});
+
+test('setSetting PUT failure without a code uses the exact fallback', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: 'conf write failed' }) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: false, auto_switch: false, default_engine: null, catalog: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('busy_strict', true);
+  assert.equal(core.state.settingsError, 'settings busy_strict failed');
+});
+
+test('setSetting PUT failure with non-JSON error body falls back and does not throw', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        return Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new Error('not json')) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('default_engine', 'muse'); // must not throw
+  assert.equal(core.state.settingsError, 'settings default_engine failed');
+});
+
+test('setSetting PUT failure with a non-string code uses the fallback', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        return Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: 'invalid settings', code: 400 }) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: false, auto_switch: false, default_engine: null, catalog: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('default_engine', 'ghost');
+  assert.equal(core.state.settingsError, 'settings default_engine failed');
+});
+
+test('loadSettings failure still yields settings unavailable without daemonDown', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url) {
+      fetcher.calls.push(url);
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({ error: 'down' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  assert.equal(core.state.settingsError, 'settings unavailable');
+  assert.equal(core.state.daemonDown, false);
+  assert.equal(core.state.settings, null);
 });
 
 // --- update() (info-update-release Task C) ----------------------------------
