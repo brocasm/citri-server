@@ -93,6 +93,105 @@ module ControlTestHelpers
   end
 end
 
+# Phase 7 Wave 1: build_router reads the first non-empty CITRI_AUTOUP_BACKENDS
+# entry at boot and the persist lambda writes only the keys present in changes.
+# Direct build_router harness — no daemon, no listener, no ~/.config access.
+class BuildRouterDefaultEngineTest < Minitest::Test
+  def setup
+    @dir = Dir.mktmpdir('citri-router-conf')
+    @catalog_dir = File.join(@dir, 'catalog')
+    FileUtils.mkdir_p(@catalog_dir)
+    File.write(File.join(@catalog_dir, 'config_muse.ru'), "MODELS = ['muse']\n")
+    File.write(File.join(@catalog_dir, 'config_qwen4.ru'), "MODELS = ['qwen3-32b']\n")
+    @router_conf = File.join(@dir, 'router.conf')
+    File.write(@router_conf, <<~CONF)
+      CITRI_USER='deploy'
+      CITRI_DIR='#{@dir}'
+      CITRI_ALLOWED_HOST='127.0.0.1'
+      CITRI_PUBLISHER_URL='http://127.0.0.1:8080'
+      CITRI_SERVER_SOCKET='#{@dir}/r.sock'
+      CITRI_SERVER_TOKEN_FILE='#{@dir}/token'
+      CITRI_SERVER_AUDIT_LOG='#{@dir}/r-audit.jsonl'
+      CITRI_CONFIG_DIR='#{@catalog_dir}'
+      CITRI_API_KEY='tok-aaaa-1234'
+      CITRI_AUTOUP_BACKENDS='qwen4,muse'
+    CONF
+    @conf = Citri::Dashboard::Config.load(@router_conf)
+    @supervisor = Object.new # build_router does not touch the supervisor itself
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+  end
+
+  def build_router_app
+    Citri::Dashboard::Server.build_router(@conf, @supervisor,
+                                          { socket_path: File.join(@dir, 's.sock'),
+                                            token_path: File.join(@dir, 'token') },
+                                          handler: ->(*_args) { { 'ok' => true } },
+                                          conf_path: @router_conf)
+  end
+
+  def env_for(path, method: 'GET', body: '')
+    {
+      'REQUEST_METHOD' => method,
+      'PATH_INFO' => path,
+      'QUERY_STRING' => '',
+      'HTTP_HOST' => '127.0.0.1:8082',
+      'CONTENT_TYPE' => 'application/json',
+      'HTTP_AUTHORIZATION' => 'Bearer tok-aaaa-1234',
+      'rack.input' => StringIO.new(body),
+      'rack.errors' => StringIO.new
+    }
+  end
+
+  def get_settings(app)
+    status, _headers, body = app.call(env_for('/control/settings'))
+    assert_equal 200, status
+    JSON.parse(body.join)
+  end
+
+  def test_build_router_boot_default_engine_is_first_autoup_entry
+    settings = get_settings(build_router_app)
+    assert_equal 'qwen4', settings['default_engine']
+    assert_equal %w[muse qwen4], settings['catalog']
+    assert_equal false, settings['busy_strict']
+    assert_equal false, settings['auto_switch']
+  end
+
+  def test_build_router_put_default_engine_persists_only_autoup_key
+    app = build_router_app
+    status, _headers, body = app.call(env_for('/control/settings', method: 'PUT',
+                                               body: '{"default_engine":"muse"}'))
+    assert_equal 200, status
+    assert_equal 'muse', JSON.parse(body.join)['default_engine']
+    conf = Citri::Dashboard::Config.load(@router_conf)
+    assert_equal 'muse', conf['CITRI_AUTOUP_BACKENDS']
+    refute conf.key?('CITRI_BUSY_STRICT'), 'toggle-only keys must not be written'
+    refute conf.key?('CITRI_AUTO_SWITCH'), 'toggle-only keys must not be written'
+  end
+
+  def test_build_router_put_default_engine_null_clears_conf
+    app = build_router_app
+    status, _headers, = app.call(env_for('/control/settings', method: 'PUT',
+                                          body: '{"default_engine":null}'))
+    assert_equal 200, status
+    assert_equal '', Citri::Dashboard::Config.load(@router_conf)['CITRI_AUTOUP_BACKENDS']
+    assert_nil get_settings(app)['default_engine']
+  end
+
+  def test_build_router_put_toggle_only_keeps_autoup_backends
+    app = build_router_app
+    status, _headers, = app.call(env_for('/control/settings', method: 'PUT',
+                                          body: '{"busy_strict":true}'))
+    assert_equal 200, status
+    conf = Citri::Dashboard::Config.load(@router_conf)
+    assert_equal 'qwen4,muse', conf['CITRI_AUTOUP_BACKENDS']
+    assert_equal 'true', conf['CITRI_BUSY_STRICT']
+    refute conf.key?('CITRI_AUTO_SWITCH')
+  end
+end
+
 class ServerDaemonTest < Minitest::Test
   include ControlTestHelpers
 

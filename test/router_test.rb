@@ -403,7 +403,8 @@ class RouterTest < Minitest::Test
     server = build_server(busy_strict: true)
     status, _headers, body = server.call(env_for('/control/settings'))
     assert_equal 200, status
-    assert_equal({ 'busy_strict' => true, 'auto_switch' => false }, JSON.parse(read_body(body)))
+    assert_equal({ 'busy_strict' => true, 'auto_switch' => false, 'default_engine' => nil,
+                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body)))
   end
 
   def test_control_settings_put_changes_flags_hot_and_persists
@@ -417,8 +418,151 @@ class RouterTest < Minitest::Test
     assert_equal true, parsed['auto_switch']
     # runtime applied: a follow-up GET reflects the new values
     _s, _h, body2 = server.call(env_for('/control/settings'))
-    assert_equal({ 'busy_strict' => true, 'auto_switch' => true }, JSON.parse(read_body(body2)))
+    assert_equal({ 'busy_strict' => true, 'auto_switch' => true, 'default_engine' => nil,
+                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body2)))
     assert_equal([{ busy_strict: true, auto_switch: true }], persisted)
+  end
+
+  def test_control_settings_get_returns_default_engine_and_catalog
+    server = build_server(default_engine: 'qwen4')
+    status, _headers, body = server.call(env_for('/control/settings'))
+    assert_equal 200, status
+    assert_equal({ 'busy_strict' => false, 'auto_switch' => false, 'default_engine' => 'qwen4',
+                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body)))
+    server = build_server
+    status, _headers, body = server.call(env_for('/control/settings'))
+    assert_equal 200, status
+    assert_equal({ 'busy_strict' => false, 'auto_switch' => false, 'default_engine' => nil,
+                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body)))
+  end
+
+  def test_control_settings_get_normalizes_empty_default_engine_to_nil
+    server = build_server(default_engine: '')
+    status, _headers, body = server.call(env_for('/control/settings'))
+    assert_equal 200, status
+    assert_nil JSON.parse(read_body(body))['default_engine']
+  end
+
+  def test_control_settings_put_default_engine_returns_full_shape_and_persists
+    persisted = []
+    server = build_server(settings_persist: ->(changes) { persisted << changes })
+    status, _headers, body = server.call(env_for('/control/settings', method: 'PUT',
+                                                  body: '{"default_engine":"qwen4"}'))
+    assert_equal 200, status
+    assert_equal({ 'busy_strict' => false, 'auto_switch' => false, 'default_engine' => 'qwen4',
+                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body)))
+    assert_equal([{ default_engine: 'qwen4' }], persisted)
+    _s, _h, body2 = server.call(env_for('/control/settings'))
+    assert_equal 'qwen4', JSON.parse(read_body(body2))['default_engine']
+  end
+
+  def test_control_settings_put_default_engine_clears_on_null_empty_and_blank
+    [nil, '', '   '].each do |clearing|
+      persisted = []
+      server = build_server(default_engine: 'qwen4', settings_persist: ->(c) { persisted << c })
+      status, _headers, = server.call(env_for('/control/settings', method: 'PUT',
+                                              body: JSON.generate({ 'default_engine' => clearing })))
+      assert_equal 200, status, clearing.inspect
+      assert_equal([{ default_engine: '' }], persisted, clearing.inspect)
+      _s, _h, body = server.call(env_for('/control/settings'))
+      assert_nil JSON.parse(read_body(body))['default_engine'], clearing.inspect
+    end
+  end
+
+  def test_control_settings_put_default_engine_unknown_is_400_and_unchanged
+    persisted = []
+    server = build_server(default_engine: 'muse', settings_persist: ->(c) { persisted << c })
+    status, _headers, body = server.call(env_for('/control/settings', method: 'PUT',
+                                                  body: '{"default_engine":"ghost"}'))
+    assert_equal 400, status
+    assert_equal({ 'error' => 'invalid settings', 'code' => 'invalid_settings' }, JSON.parse(read_body(body)))
+    assert_empty persisted
+    _s, _h, body2 = server.call(env_for('/control/settings'))
+    assert_equal 'muse', JSON.parse(read_body(body2))['default_engine']
+  end
+
+  def test_control_settings_put_default_engine_forbidden_chars_are_400
+    persisted = []
+    server = build_server(settings_persist: ->(c) { persisted << c })
+    ['qwen4,muse', "q'wen4", 'qwen4"', "qwen4\n", "qwen4\r"].each do |bad|
+      status, _headers, body = server.call(env_for('/control/settings', method: 'PUT',
+                                                    body: JSON.generate({ 'default_engine' => bad })))
+      assert_equal 400, status, bad.inspect
+      assert_equal({ 'error' => 'invalid settings', 'code' => 'invalid_settings' }, JSON.parse(read_body(body)))
+    end
+    assert_empty persisted
+  end
+
+  def test_control_settings_put_default_engine_wrong_types_are_400
+    persisted = []
+    server = build_server(settings_persist: ->(c) { persisted << c })
+    [123, true, ['qwen4'], { 'name' => 'qwen4' }].each do |bad|
+      status, _headers, body = server.call(env_for('/control/settings', method: 'PUT',
+                                                    body: JSON.generate({ 'default_engine' => bad })))
+      assert_equal 400, status, bad.inspect
+      assert_equal({ 'error' => 'invalid settings', 'code' => 'invalid_settings' }, JSON.parse(read_body(body)))
+    end
+    assert_empty persisted
+  end
+
+  def test_control_settings_put_default_engine_trimmed_and_unknown_keys_ignored
+    persisted = []
+    server = build_server(settings_persist: ->(c) { persisted << c })
+    status, _headers, body = server.call(env_for('/control/settings', method: 'PUT',
+                                                  body: '{"default_engine":"  qwen4  ","bogus":1}'))
+    assert_equal 200, status
+    assert_equal 'qwen4', JSON.parse(read_body(body))['default_engine']
+    assert_equal([{ default_engine: 'qwen4' }], persisted)
+  end
+
+  def test_control_settings_put_mixed_invalid_persists_and_mutates_nothing
+    persisted = []
+    server = build_server(busy_strict: false, default_engine: 'muse',
+                          settings_persist: ->(c) { persisted << c })
+    status, _headers, body = server.call(env_for('/control/settings', method: 'PUT',
+                                                  body: '{"busy_strict":true,"default_engine":"ghost"}'))
+    assert_equal 400, status
+    assert_equal({ 'error' => 'invalid settings', 'code' => 'invalid_settings' }, JSON.parse(read_body(body)))
+    assert_empty persisted
+    _s, _h, body2 = server.call(env_for('/control/settings'))
+    parsed = JSON.parse(read_body(body2))
+    assert_equal false, parsed['busy_strict']
+    assert_equal 'muse', parsed['default_engine']
+  end
+
+  def test_control_settings_put_toggle_only_leaves_default_engine_alone
+    persisted = []
+    server = build_server(default_engine: 'qwen4', settings_persist: ->(c) { persisted << c })
+    status, = server.call(env_for('/control/settings', method: 'PUT', body: '{"busy_strict":true}'))
+    assert_equal 200, status
+    assert_equal([{ busy_strict: true }], persisted)
+    _s, _h, body = server.call(env_for('/control/settings'))
+    assert_equal 'qwen4', JSON.parse(read_body(body))['default_engine']
+  end
+
+  def test_control_settings_put_noop_bodies_do_not_persist
+    persisted = []
+    server = build_server(default_engine: 'qwen4', settings_persist: ->(c) { persisted << c })
+    ['{}', '{"auto_switch":null,"busy_strict":null}'].each do |body_text|
+      status, _headers, body = server.call(env_for('/control/settings', method: 'PUT', body: body_text))
+      assert_equal 200, status, body_text
+      parsed = JSON.parse(read_body(body))
+      assert_equal false, parsed['busy_strict'], body_text
+      assert_equal 'qwen4', parsed['default_engine'], body_text
+    end
+    assert_empty persisted
+  end
+
+  def test_control_settings_put_persist_failure_leaves_all_state_unchanged
+    server = build_server(default_engine: 'muse',
+                          settings_persist: ->(_changes) { raise Citri::Dashboard::Config::Error, 'read-only' })
+    status, _headers, body = server.call(env_for('/control/settings', method: 'PUT',
+                                                  body: '{"busy_strict":true,"auto_switch":true,"default_engine":"qwen4"}'))
+    assert_equal 500, status
+    assert_equal({ 'error' => 'conf write failed', 'code' => 'conf_write_failed' }, JSON.parse(read_body(body)))
+    _s, _h, body2 = server.call(env_for('/control/settings'))
+    assert_equal({ 'busy_strict' => false, 'auto_switch' => false, 'default_engine' => 'muse',
+                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body2)))
   end
 
   def test_control_settings_put_without_json_is_415
@@ -432,11 +576,14 @@ class RouterTest < Minitest::Test
   end
 
   def test_control_settings_persistence_refusal_maps_to_500
-    server = build_server(settings_persist: ->(_flags) { raise Citri::Dashboard::Config::Error, 'no write permission' })
+    server = build_server(busy_strict: false,
+                          settings_persist: ->(_flags) { raise Citri::Dashboard::Config::Error, 'no write permission' })
     status, _headers, body = server.call(env_for('/control/settings', method: 'PUT',
-                                                 body: '{"busy_strict":true}'))
+                                                  body: '{"busy_strict":true}'))
     assert_equal 500, status
-    assert_equal 'conf write failed', JSON.parse(read_body(body))['error']
+    assert_equal({ 'error' => 'conf write failed', 'code' => 'conf_write_failed' }, JSON.parse(read_body(body)))
+    _s, _h, body2 = server.call(env_for('/control/settings'))
+    assert_equal false, JSON.parse(read_body(body2))['busy_strict'], '500 must not mutate runtime state'
   end
 
   def test_control_settings_unauthenticated_is_401
