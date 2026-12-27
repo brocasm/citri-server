@@ -6,15 +6,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+- Oracomputing Muse-Glimmer-1.5-30B-Ora (3.1bpw) backend: `examples/config_ora.ru`
+  resolves the model, DFlash-2 drafter and INT4 vision projector through
+  `Citri::HFCache` (download + resume on first start); discoverable as backend
+  `ora` / `Muse-Glimmer-1.5-30B-Ora-3.1bpw` (`recode: false`: the 3.1bpw
+  scales vary within 256 weights, so the fast Q4_K recode raises RecodeError).
+
+### Changed
+- Control daemon plan now follows the discovered catalog (boot-time
+  `Catalog.discover` injected into the daemon): any discovered backend —
+  e.g. `ora` — is reportable via `/control/status` and controllable via
+  `/control/action`, instead of the frozen `qwen4`/`muse` allowlist.
+  Status and action replies drop the `unit` field (backend names only),
+  and the Controls select lists the discovered backends.
+
 ### Fixed
 - `install` creates the audit log's parent directory (default
   `/var/lib/citri-server`) and hands it to the install user — the daemon
   previously hit ENOENT on every audit write and lost history.
 - `install` preserves `CITRI_API_KEY` from a legacy conf (pre-rename
-  `CITRI_CONTROL_*` keys) the new parser rejects, instead of silently
-  generating a fresh key and rotating the live credential.
+   `CITRI_CONTROL_*` keys) the new parser rejects, instead of silently
+   generating a fresh key and rotating the live credential.
+- Supervisor reaper polls the non-blocking `reap` probe (WNOHANG in production)
+  instead of treating one `false` as child death — a live, still-loading engine
+  was wrongly marked `engine_exited` ~0.5 s after spawn.
+- Switch/start now gates on VRAM before spawning: polls AMD sysfs
+  `mem_info_vram_used` up to `CITRI_VRAM_WAIT` (120 s) for used VRAM at or
+  below `CITRI_VRAM_MAX_USED_MB` (2048 MB, hand-edited conf only), re-sends
+  KILL to unreaped engine pids at the deadline, and fails `vram_busy` instead
+  of spawning into a full GPU. All spawned engine pids are tracked so TERM/KILL
+  escalation reaches leaked rackup children.
+- `/control/action` HTTP proxy read deadline raised from 30 s to 300 s
+  (matching `Server::ACTION_TIMEOUT`): a switch stops the active engine, waits
+  for VRAM to free, then boots the target, so the proxy previously reported
+  `timeout` while the daemon completed the switch in the background.
 
 ### Added
+- Switch progress: fine supervisor phases (`stopping`/`waiting_ready`/`restarting`), `/control/status` step journal + `log_tail` on failure, 1 s/5 s adaptive polling with `busy` held until stable, and the Engine control progress panel.
+- Settings default-engine select: choose the engine started at the next citri-server boot (or None) via `CITRI_AUTOUP_BACKENDS`; `/control/settings` now exposes `default_engine` + `catalog`, and settings errors surface the server error code.
 - Info tab update button: manually install available updates for the
   dashboard, `citri` and catalog backends from RubyGems (SHA-256 verified), then
   restart the service; no background auto-update.

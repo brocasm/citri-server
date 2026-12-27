@@ -96,6 +96,15 @@ class ConfigReaderTest < Minitest::Test
     assert_equal '/home/deploy/.config/citri-server', values['CITRI_CONFIG_DIR']
   end
 
+  # VRAM gate: hand-edited confs may set the two OPTIONAL VRAM keys without
+  # changing the 13-key generated template.
+  def test_load_accepts_optional_vram_keys_in_hand_edited_conf
+    conf = write_conf(full_conf + "CITRI_VRAM_MAX_USED_MB='4096'\nCITRI_VRAM_WAIT='45'\n")
+    values = Citri::Dashboard::Config.load(conf)
+    assert_equal '4096', values['CITRI_VRAM_MAX_USED_MB']
+    assert_equal '45', values['CITRI_VRAM_WAIT']
+  end
+
   # A Phase-4 conf WITHOUT the optional keys loads: each yields '' (consumers
   # treat empty as absent; booleans are parsed at the consumer via truthy?).
   def test_phase4_conf_without_optional_keys_loads_and_yields_empty_strings

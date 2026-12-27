@@ -28,7 +28,7 @@ module Citri
       # server.conf, the token and the config_*.ru backend templates; empty or
       # absent = default_dir (~/.config/citri-server). Appended LAST so the
       # generated-file order of the earlier keys does not churn.
-      OPTIONAL = %w[CITRI_AUTOUP_BACKENDS CITRI_API_KEY CITRI_BUSY_STRICT CITRI_AUTO_SWITCH CITRI_PORT CITRI_CONFIG_DIR].freeze
+      OPTIONAL = %w[CITRI_AUTOUP_BACKENDS CITRI_API_KEY CITRI_BUSY_STRICT CITRI_AUTO_SWITCH CITRI_PORT CITRI_CONFIG_DIR CITRI_VRAM_MAX_USED_MB CITRI_VRAM_WAIT].freeze
       OPTIONAL_KEYS = OPTIONAL
 
       class Error < StandardError; end

@@ -275,6 +275,17 @@ html[data-theme="light"] {
     border-left: 4px solid var(--info); background: var(--card); border-radius: 2px;
   }
   .settings-section h2 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); }
+  .progress-panel {
+    margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border);
+    border-left: 4px solid var(--info); background: var(--card);
+    border-radius: 2px; font-size: 12px;
+  }
+  .log-tail {
+    margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--border);
+    background: var(--bg); font-size: 11px; line-height: 1.4;
+    overflow: auto; max-height: 12rem; white-space: pre-wrap;
+    word-break: break-word;
+  }
 
   /* Backends info card (single full-width card in the info grid). */
   .card.backends-card { grid-column: 1 / -1; }

@@ -38,8 +38,10 @@ module Citri
         proxy-authenticate proxy-authorization trailer te date server
       ].freeze
 
+      # action_timeout matches Server::ACTION_TIMEOUT: a switch stops the active
+      # engine, waits for VRAM to free, then boots the target — >30 s in prod.
       def initialize(publisher_url:, build_root: DEFAULT_BUILD_ROOT, allowed_host: nil,
-                     connect_timeout: 1, read_timeout: 30, action_timeout: 30,
+                     connect_timeout: 1, read_timeout: 30, action_timeout: 300,
                      http_factory: nil, socket_factory: nil, probe: nil,
                      server_socket: nil, token_file: nil)
         init_allowed_hosts(allowed_host)
@@ -215,7 +217,7 @@ module Citri
         File.read(@token_file).strip
       end
 
-      # One request -> one line. 30 s read deadline (action_timeout). Any
+      # One request -> one line. action_timeout read deadline. Any
       # socket/connect/protocol failure -> nil (caller maps to 503).
       def daemon_exchange(request)
         begin

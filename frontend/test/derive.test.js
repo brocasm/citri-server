@@ -8,6 +8,9 @@ import {
   finishCounts, statsRow, mapRequestRow, filterRequests, searchRequests,
   progressbarAttrs, phaseLabel, tweenDuration, ramInfo, updateBadge, infoValue, backendsView, hasUpdates, TRANSPORT_LABELS,
   STATE_VARIANT, FINISH_VARIANT,
+  ENGINE_STATE_VARIANT, engineState,
+  ENGINE_PHASE_LABELS, enginePhaseLabel, ENGINE_STEP_LABELS, stepLabel,
+  TRANSIENT_PHASES, isTransientPhase, isTransient,
   EM_DASH, PLACEHOLDER_ROW_MESSAGES
 } from '../src/lib/derive.js';
 
@@ -486,4 +489,109 @@ test('hasUpdates: false for null, {}, missing updates, false/null/string availab
                      { backends: [{ updates: { available: false } }, { updates: { available: 'true' } }] }]) {
     assert.equal(hasUpdates(bad), false, JSON.stringify(bad));
   }
+});
+
+// --- engine states / phases / transient (08-03, Q8.4) -----------------------
+
+test('ENGINE_STATE_VARIANT: frozen whitelist of exactly six states, restarting warning', () => {
+  assert.deepEqual(
+    Object.keys(ENGINE_STATE_VARIANT).sort(),
+    ['restarting', 'running', 'starting', 'stopped', 'stopping', 'unknown'].sort()
+  );
+  assert.equal(ENGINE_STATE_VARIANT.running, 'success');
+  assert.equal(ENGINE_STATE_VARIANT.stopped, 'secondary');
+  assert.equal(ENGINE_STATE_VARIANT.starting, 'warning');
+  assert.equal(ENGINE_STATE_VARIANT.stopping, 'warning');
+  assert.equal(ENGINE_STATE_VARIANT.restarting, 'warning');
+  assert.equal(ENGINE_STATE_VARIANT.unknown, 'danger');
+  assert.equal(Object.isFrozen(ENGINE_STATE_VARIANT), true);
+});
+
+test('ENGINE_PHASE_LABELS: frozen whitelist of exactly seven phases', () => {
+  assert.deepEqual(ENGINE_PHASE_LABELS, {
+    stopped: 'Stopped', stopping: 'Stopping', starting: 'Starting',
+    waiting_ready: 'Waiting for readiness', restarting: 'Restarting',
+    ready: 'Ready', failed: 'Failed'
+  });
+  assert.equal(Object.isFrozen(ENGINE_PHASE_LABELS), true);
+});
+
+test('enginePhaseLabel: whitelist only; unknown/undefined/toString/number → EM_DASH', () => {
+  assert.equal(enginePhaseLabel('waiting_ready'), 'Waiting for readiness');
+  assert.equal(enginePhaseLabel('ready'), 'Ready');
+  assert.equal(enginePhaseLabel('bogus'), EM_DASH);
+  assert.equal(enginePhaseLabel(undefined), EM_DASH);
+  assert.equal(enginePhaseLabel('toString'), EM_DASH);
+  assert.equal(enginePhaseLabel(42), EM_DASH);
+});
+
+test('ENGINE_STEP_LABELS: frozen whitelist of exactly ten steps', () => {
+  assert.deepEqual(ENGINE_STEP_LABELS, {
+    stopping: 'Stopping', terminating: 'Terminating', exited: 'Exited',
+    restarting: 'Restarting', starting: 'Starting', spawning: 'Spawning',
+    waiting_ready: 'Waiting for readiness', ready: 'Ready',
+    stopped: 'Stopped', failed: 'Failed'
+  });
+  assert.equal(Object.isFrozen(ENGINE_STEP_LABELS), true);
+});
+
+test('stepLabel: whitelist only; unknown/undefined/toString/number → EM_DASH', () => {
+  assert.equal(stepLabel('terminating'), 'Terminating');
+  assert.equal(stepLabel('spawning'), 'Spawning');
+  assert.equal(stepLabel('bogus'), EM_DASH);
+  assert.equal(stepLabel(undefined), EM_DASH);
+  assert.equal(stepLabel('toString'), EM_DASH);
+  assert.equal(stepLabel(42), EM_DASH);
+});
+
+test('TRANSIENT_PHASES exact four; isTransientPhase true only for those', () => {
+  assert.deepEqual([...TRANSIENT_PHASES], ['stopping', 'starting', 'waiting_ready', 'restarting']);
+  assert.equal(Object.isFrozen(TRANSIENT_PHASES), true);
+  for (const p of ['stopping', 'starting', 'waiting_ready', 'restarting']) {
+    assert.equal(isTransientPhase(p), true, p);
+  }
+  for (const p of ['ready', 'stopped', 'failed', 'activating', undefined, null, 42, '']) {
+    assert.equal(isTransientPhase(p), false, String(p));
+  }
+});
+
+test('isTransient: phase wins over state; daemon activating alone is not transient', () => {
+  for (const bad of [null, undefined, 'x', {}, [], [null], [{ backend: 'x' }]]) {
+    assert.equal(isTransient(bad), false, JSON.stringify(bad));
+  }
+  assert.equal(isTransient([{ phase: 'waiting_ready' }]), true);
+  assert.equal(isTransient([{ phase: 'restarting', state: 'active' }]), true);
+  assert.equal(isTransient([{ state: 'activating' }]), false);
+  assert.equal(isTransient([{ phase: 'ready', state: 'activating' }]), false);
+  assert.equal(isTransient([{ phase: '', state: 'stopping' }]), true);
+  assert.equal(isTransient([{ phase: 'ready' }, { phase: 'stopping' }]), true);
+});
+
+test('engineState: Q8.4 precedence', () => {
+  // 1. empty / non-array → unknown
+  assert.equal(engineState({}), 'unknown');
+  assert.equal(engineState({ backends: 'x' }), 'unknown');
+  // 2. failed via state or phase → unknown
+  assert.equal(engineState({ backends: [{ state: 'failed' }] }), 'unknown');
+  assert.equal(engineState({ backends: [{ phase: 'failed' }] }), 'unknown');
+  assert.equal(engineState({ backends: [{ state: 'failed', phase: 'ready' }] }), 'unknown');
+  // 3/4. busy pendingKind outranks phases
+  assert.equal(engineState({ backends: [{ phase: 'restarting' }], busy: true, pendingKind: 'start' }), 'starting');
+  assert.equal(engineState({ backends: [{ phase: 'restarting' }], busy: true, pendingKind: 'stop' }), 'stopping');
+  assert.equal(engineState({ backends: [{ phase: 'starting' }], busy: true, pendingKind: 'switch' }), 'stopping');
+  // 5. restarting outranks activating/stopping
+  assert.equal(engineState({ backends: [{ phase: 'restarting', state: 'activating' }] }), 'restarting');
+  assert.equal(engineState({ backends: [{ phase: 'restarting' }, { phase: 'stopping' }] }), 'restarting');
+  // 6. stopping visible without busy
+  assert.equal(engineState({ backends: [{ phase: 'stopping' }] }), 'stopping');
+  // 7. starting / waiting_ready / daemon activating → starting
+  assert.equal(engineState({ backends: [{ phase: 'starting' }] }), 'starting');
+  assert.equal(engineState({ backends: [{ phase: 'waiting_ready' }] }), 'starting');
+  assert.equal(engineState({ backends: [{ state: 'activating' }] }), 'starting');
+  // 8/9/10. active + reachable → running; active alone → starting; else stopped
+  assert.equal(engineState({ backends: [{ active: true }], publisherReachable: true }), 'running');
+  assert.equal(engineState({ backends: [{ state: 'active' }], publisherReachable: false }), 'starting');
+  assert.equal(engineState({ backends: [{ state: 'inactive' }] }), 'stopped');
+  // other busy kinds fall through to the phase rules
+  assert.equal(engineState({ backends: [{ phase: 'restarting' }], busy: true, pendingKind: 'update' }), 'restarting');
 });

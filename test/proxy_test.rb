@@ -426,6 +426,13 @@ class ProxyTest < Minitest::Test
     assert_equal 504, status
   end
 
+  def test_control_action_default_deadline_covers_daemon_guard
+    require 'citri/dashboard/server'
+    proxy = Proxy.new(publisher_url: 'http://127.0.0.1:8080', build_root: BUILD_ROOT)
+    assert_operator proxy.instance_variable_get(:@action_timeout), :>=,
+                    Citri::Dashboard::Server::ACTION_TIMEOUT
+  end
+
   def test_control_action_maps_invalid_backend_to_400_preserving_code
     proxy, = build_control_proxy(reply_line: JSON.generate('ok' => false, 'code' => 'invalid_backend') + "\n")
     status, _, body = proxy.call(control_env_with_body('/control/action', '{"action":"start","backend":"nope"}'))
