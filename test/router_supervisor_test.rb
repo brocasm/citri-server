@@ -79,6 +79,33 @@ class RouterSupervisorTest < Minitest::Test
     }
   end
 
+  # Build a supervisor sharing this test's fakes, with a different `watch`
+  # flag (reaper on/off). The default setup supervisor has `watch: false`.
+  def make_supervisor(watch:)
+    sup = Citri::Router::Supervisor.new(
+      catalog: CATALOG,
+      spawn: ->(_argv, _io) {
+        pid = (@next_pid += 1)
+        @spawns << { argv: _argv }
+        @children[pid] = FakeChild.new(pid, alive: @child_alive)
+        pid
+      },
+      kill: ->(pid, sig) { @children[pid]&.kill(sig) },
+      reap: ->(pid) { @children[pid]&.alive == false },
+      log_io: ->(_backend) { @logs.fetch(_backend) },
+      sleep: ->(_seconds) { nil },
+      clock: @clock,
+      watch: watch
+    )
+    @prober_polls = 0
+    @prober_ok = true
+    sup.prober = lambda { |_port|
+      @prober_polls += 1
+      @prober_ok && @prober_polls >= 2
+    }
+    sup
+  end
+
   def teardown
     @supervisor.shutdown!
   end
@@ -86,12 +113,53 @@ class RouterSupervisorTest < Minitest::Test
   def wait_starting(backend)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
     loop do
-      return if @supervisor.status(backend) && @supervisor.status(backend)[:state] == 'starting'
+      state = @supervisor.status(backend)&.dig(:state)
+      return if %w[starting waiting_ready].include?(state)
 
       raise 'never reached starting state' if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
       sleep 0.01
     end
+  end
+
+  def wait_for(supervisor, backend, desc, timeout: 3)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+    loop do
+      st = supervisor.status(backend)
+      return st if yield(st)
+
+      raise "timed out waiting for #{desc}" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      sleep 0.01
+    end
+  end
+
+  def journal_steps(status)
+    Array(status[:journal]).map { |e| e[:step] }
+  end
+
+  # Sleep that blocks only on the first POLL_SECONDS poll (used by terminate),
+  # then returns immediately. Returns a gate queue to release the block.
+  def block_first_poll_sleep
+    gate = Queue.new
+    blocked = false
+    @supervisor.sleep = lambda do |seconds|
+      if seconds == Citri::Router::Supervisor::POLL_SECONDS && !blocked
+        blocked = true
+        gate.pop
+      end
+    end
+    gate
+  end
+
+  # Sleep that blocks on integer backoff sleeps while `gate` is armed, poll
+  # sleeps pass through. Returns the gate queue.
+  def block_backoff_sleep
+    gate = Queue.new
+    @supervisor.sleep = lambda do |seconds|
+      gate.pop if seconds.is_a?(Integer)
+    end
+    gate
   end
 
   def test_start_becomes_ready_when_prober_succeeds
@@ -297,5 +365,187 @@ class RouterSupervisorTest < Minitest::Test
     assert_equal 'ready', @supervisor.status('muse')[:state]
     assert_equal 1, warnings.size
     assert_match(/bogus/, warnings.first)
+  end
+
+  # 08-01: start writes starting -> waiting_ready before wait_ready blocks,
+  # journals each step, and only stamps started_at at ready.
+  def test_start_writes_waiting_ready_and_journals_steps_before_ready
+    gate = Queue.new
+    @supervisor.prober = ->(_port) { gate.pop; true }
+    thread = Thread.new { @supervisor.start('qwen4') }
+    st = wait_for(@supervisor, 'qwen4', 'waiting_ready') { |s| s && s[:state] == 'waiting_ready' }
+    assert_equal %w[starting spawning waiting_ready], journal_steps(st)
+    assert_nil st[:started_at]
+    assert_kind_of Numeric, st[:phase_since]
+    assert_kind_of Array, st[:journal]
+    gate.push(true)
+    thread.join
+    st = @supervisor.status('qwen4')
+    assert_equal 'ready', st[:state]
+    assert_equal 'ready', journal_steps(st).last
+    assert_equal st[:phase_since], st[:started_at]
+  end
+
+  def test_stop_writes_stopping_and_journals_before_terminate_waits
+    @supervisor.start('qwen4')
+    st = @supervisor.status('qwen4')
+    @children[st[:pid]].ignore_term = true
+    gate = block_first_poll_sleep
+    thread = Thread.new { @supervisor.stop('qwen4') }
+    st = wait_for(@supervisor, 'qwen4', 'stopping') { |s| s && s[:state] == 'stopping' }
+    assert_equal %w[stopping terminating], journal_steps(st)
+    gate.push(true)
+    thread.join
+    st = @supervisor.status('qwen4')
+    assert_equal 'stopped', st[:state]
+    assert_equal %w[stopping terminating exited stopped], journal_steps(st)
+  end
+
+  def test_start_while_stopping_is_busy
+    @supervisor.start('qwen4')
+    st = @supervisor.status('qwen4')
+    @children[st[:pid]].ignore_term = true
+    gate = block_first_poll_sleep
+    thread = Thread.new { @supervisor.stop('qwen4') }
+    wait_for(@supervisor, 'qwen4', 'stopping') { |s| s && s[:state] == 'stopping' }
+    res = @supervisor.start('qwen4')
+    assert_equal false, res[:ok]
+    assert_equal 'busy', res[:code]
+    gate.push(true)
+    thread.join
+  end
+
+  def test_restart_writes_restarting_and_releases_mutex_during_backoff
+    @supervisor.start('qwen4')
+    gate = block_backoff_sleep
+    thread = Thread.new { @supervisor.restart('qwen4', deadline: 1) }
+    st = wait_for(@supervisor, 'qwen4', 'restarting') { |s| s && s[:state] == 'restarting' }
+    # status() returned while the backoff sleep is blocked: mutex released.
+    assert_equal %w[stopping terminating exited restarting], journal_steps(st)
+    assert_equal 'attempt 1', st[:journal].last[:detail]
+    gate.push(true)
+    thread.join
+    st = @supervisor.status('qwen4')
+    assert_equal 'ready', st[:state]
+    assert_equal 1, st[:attempts]
+    assert_equal %w[starting spawning waiting_ready ready], journal_steps(st).last(4)
+  end
+
+  def test_restart_refusals_leave_state_journal_and_phase_since_unchanged
+    @prober_ok = false
+    @supervisor.start('qwen4', deadline: 1) # timeout failure
+    entry = @supervisor.instance_variable_get(:@engines)['qwen4']
+    entry[:attempts] = Citri::Router::Supervisor::MAX_ATTEMPTS
+    before = @supervisor.status('qwen4')
+    spawns_before = @spawns.size
+    res = @supervisor.restart('qwen4')
+    assert_equal 'restart_limit', res[:code]
+    after = @supervisor.status('qwen4')
+    assert_equal before[:state], after[:state]
+    assert(before[:journal] == after[:journal], 'journal changed on refusal')
+    assert(before[:phase_since] == after[:phase_since], 'phase_since changed on refusal')
+    assert_equal spawns_before, @spawns.size
+
+    entry[:attempts] = 0
+    @logs['qwen4'].write("abort: model not found: /tmp/x.gguf\n")
+    before = @supervisor.status('qwen4')
+    res = @supervisor.restart('qwen4')
+    assert_equal 'restart_refused', res[:code]
+    after = @supervisor.status('qwen4')
+    assert_equal before[:state], after[:state]
+    assert(before[:journal] == after[:journal], 'journal changed on refusal')
+    assert(before[:phase_since] == after[:phase_since], 'phase_since changed on refusal')
+    assert_equal spawns_before, @spawns.size
+  end
+
+  def test_restart_superseded_by_stop_during_backoff_returns_busy_without_spawn
+    @supervisor.start('qwen4')
+    gate = block_backoff_sleep
+    thread = Thread.new { @supervisor.restart('qwen4', deadline: 1) }
+    wait_for(@supervisor, 'qwen4', 'restarting') { |s| s && s[:state] == 'restarting' }
+    assert_equal true, @supervisor.stop('qwen4')[:ok]
+    spawns_after_stop = @spawns.size
+    gate.push(true)
+    res = thread.value
+    assert_equal false, res[:ok]
+    assert_equal 'busy', res[:code]
+    assert_equal spawns_after_stop, @spawns.size
+    assert_equal 'stopped', @supervisor.status('qwen4')[:state]
+  end
+
+  def test_phase_since_changes_on_each_transition_and_started_at_only_at_ready
+    @supervisor.start('qwen4')
+    first = @supervisor.status('qwen4')
+    assert_kind_of Numeric, first[:phase_since]
+    assert_equal first[:phase_since], first[:started_at]
+    @supervisor.stop('qwen4')
+    stopped = @supervisor.status('qwen4')
+    assert_kind_of Numeric, stopped[:phase_since]
+    assert_operator stopped[:phase_since], :>, first[:phase_since]
+  end
+
+  def test_stop_on_already_stopped_leaves_state_journal_and_phase_since_unchanged
+    @supervisor.start('qwen4')
+    @supervisor.stop('qwen4')
+    before = @supervisor.status('qwen4')
+    res = @supervisor.stop('qwen4')
+    assert_equal true, res[:ok]
+    after = @supervisor.status('qwen4')
+    assert_equal before[:state], after[:state]
+    assert(before[:journal] == after[:journal], 'journal changed on refusal')
+    assert(before[:phase_since] == after[:phase_since], 'phase_since changed on refusal')
+  end
+
+  def test_journal_capped_at_twenty_with_oldest_dropped
+    @supervisor.start('qwen4')
+    @supervisor.stop('qwen4')
+    entry = @supervisor.instance_variable_get(:@engines)['qwen4']
+    25.times { @supervisor.send(:note, entry, 'stopped') }
+    assert_equal 20, entry[:journal].size
+    assert_equal ['stopped'] * 20, entry[:journal].map { |e| e[:step] }
+    entry[:journal].each do |item|
+      assert_includes item.keys, :ts
+      assert_includes item.keys, :step
+      assert_kind_of Numeric, item[:ts]
+    end
+  end
+
+  def test_reaper_death_marks_failed_then_maybe_restart_journals_continued
+    sup = make_supervisor(watch: true)
+    sup.start('qwen4')
+    pid = sup.status('qwen4')[:pid]
+    gate = Queue.new
+    sup.sleep = lambda do |seconds|
+      gate.pop if seconds.is_a?(Integer)
+    end
+    @children[pid].kill('TERM') # child dies while ready
+    st = wait_for(sup, 'qwen4', 'restarting') { |s| s && s[:state] == 'restarting' }
+    steps = journal_steps(st)
+    assert_includes steps, 'failed'
+    failed = st[:journal].find { |e| e[:step] == 'failed' }
+    assert_equal 'engine_exited', failed[:detail]
+    # Journal continued (no reset): initial starting is still first.
+    assert_equal 'starting', steps.first
+    assert_equal 'auto attempt 1', st[:journal].last[:detail]
+    gate.push(true)
+    wait_for(sup, 'qwen4', 'ready after auto-restart') { |s| s && s[:state] == 'ready' }
+    st = sup.status('qwen4')
+    assert_equal 1, st[:attempts]
+    assert_includes journal_steps(st), 'starting'
+  ensure
+    sup&.shutdown!
+  end
+
+  def test_reaper_ignores_death_while_stopping
+    sup = make_supervisor(watch: true)
+    sup.start('qwen4')
+    assert_equal true, sup.stop('qwen4')[:ok]
+    st = sup.status('qwen4')
+    assert_equal 'stopped', st[:state]
+    assert_equal 0, st[:attempts]
+    refute_includes journal_steps(st), 'failed'
+    assert_equal %w[stopping terminating exited stopped], journal_steps(st)
+  ensure
+    sup&.shutdown!
   end
 end
