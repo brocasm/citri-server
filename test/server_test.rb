@@ -31,23 +31,23 @@ module ControlTestHelpers
       Struct.new(:exitstatus, :success?).new(code, false)
     end
 
-    def is_active(unit)
-      @calls << ['is-active', unit]
-      @states.fetch(unit, 'inactive')
+    def is_active(backend)
+      @calls << ['is-active', backend]
+      @states.fetch(backend, 'inactive')
     end
 
-    def apply(action, unit)
-      @calls << ['apply', action, unit]
-      if @apply_results.key?([action, unit])
-        return @apply_results[[action, unit]]
+    def apply(action, backend)
+      @calls << ['apply', action, backend]
+      if @apply_results.key?([action, backend])
+        return @apply_results[[action, backend]]
       end
 
       @apply_result
     end
 
-    def reset_failed(unit)
-      @calls << ['reset-failed', unit]
-      @reset_calls << unit
+    def reset_failed(backend)
+      @calls << ['reset-failed', backend]
+      @reset_calls << backend
       @apply_result
     end
 
@@ -69,8 +69,8 @@ module ControlTestHelpers
       @gate = gate
     end
 
-    def apply(action, unit)
-      @calls << ['apply', action, unit]
+    def apply(action, backend)
+      @calls << ['apply', action, backend]
       @gate.pop
       @apply_result
     end
@@ -86,7 +86,7 @@ module ControlTestHelpers
       @seconds = seconds
     end
 
-    def apply(action, unit)
+    def apply(action, backend)
       sleep(@seconds)
       super
     end
@@ -208,7 +208,8 @@ class ServerDaemonTest < Minitest::Test
                                   Struct.new(:exitstatus, :success?).new(0, true))
     @daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: @socket_path, token_path: @token_path,
-      audit_path: @audit_path, runner: @runner, logger: @logger
+      audit_path: @audit_path, runner: @runner, logger: @logger,
+      backends: %w[qwen4 muse]
     )
     @server_thread = @daemon.serve_thread
   end
@@ -239,7 +240,7 @@ class ServerDaemonTest < Minitest::Test
   # --- W3-T1 protocol cases ---
 
   def test_status_returns_both_backends_and_busy_false
-    @runner.states = { 'citri-qwen4.service' => 'active', 'citri-muse.service' => 'inactive' }
+    @runner.states = { 'qwen4' => 'active', 'muse' => 'inactive' }
     reply = request({'action' => 'status', 'token' => TOKEN})
 
     assert_equal true, reply['ok']
@@ -247,7 +248,7 @@ class ServerDaemonTest < Minitest::Test
     assert_equal 2, reply['backends'].size
     qwen4 = reply['backends'].find { |b| b['backend'] == 'qwen4' }
     muse = reply['backends'].find { |b| b['backend'] == 'muse' }
-    assert_equal 'citri-qwen4.service', qwen4['unit']
+    refute qwen4.key?('unit'), 'status entries carry backend names, not systemd units'
     assert_equal 'active', qwen4['state']
     assert_equal true, qwen4['active']
     assert_equal 'inactive', muse['state']
@@ -260,11 +261,12 @@ class ServerDaemonTest < Minitest::Test
 
     assert_equal true, reply['ok']
     assert_equal 'start', reply['action']
-    assert_equal 'citri-qwen4.service', reply['unit']
+    assert_equal 'qwen4', reply['backend']
+    refute reply.key?('unit'), 'action replies carry backend names, not systemd units'
     assert_equal 0, reply['exit_status']
-    assert_includes @runner.calls, ['apply', 'start', 'citri-qwen4.service']
+    assert_includes @runner.calls, ['apply', 'start', 'qwen4']
     # never any shell string: the runner received argv pieces only
-    assert_equal ['apply', 'start', 'citri-qwen4.service'],
+    assert_equal ['apply', 'start', 'qwen4'],
                  @runner.calls.find { |c| c[0] == 'apply' }
   end
 
@@ -328,39 +330,99 @@ class ServerDaemonTest < Minitest::Test
     assert_equal false, reply['ok']
     assert_equal 'invalid_request', reply['code']
     assert_equal before, @runner.calls.size
-    refute_includes @runner.calls, ['apply', 'stop', 'citri-qwen4.service']
+    refute_includes @runner.calls, ['apply', 'stop', 'qwen4']
   end
 
   def test_switch_stops_active_other_before_starting_target
-    @runner.states = { 'citri-qwen4.service' => 'active', 'citri-muse.service' => 'inactive' }
+    @runner.states = { 'qwen4' => 'active', 'muse' => 'inactive' }
     reply = request({'action' => 'switch', 'backend' => 'muse', 'token' => TOKEN, 'confirm' => true})
 
     assert_equal true, reply['ok']
     applies = @runner.calls.select { |c| c[0] == 'apply' }
-    assert_equal ['apply', 'stop', 'citri-qwen4.service'], applies[0]
-    assert_equal ['apply', 'start', 'citri-muse.service'], applies[1]
+    assert_equal ['apply', 'stop', 'qwen4'], applies[0]
+    assert_equal ['apply', 'start', 'muse'], applies[1]
     assert_equal 2, applies.size
   end
 
   def test_switch_aborts_without_start_when_stop_fails
-    @runner.states = { 'citri-qwen4.service' => 'active' }
-    @runner.apply_results = { ['stop', 'citri-qwen4.service'] => ['boom', 'stop denied', @runner.status_fail(1)] }
+    @runner.states = { 'qwen4' => 'active' }
+    @runner.apply_results = { ['stop', 'qwen4'] => ['boom', 'stop denied', @runner.status_fail(1)] }
     reply = request({'action' => 'switch', 'backend' => 'muse', 'token' => TOKEN, 'confirm' => true})
 
     assert_equal false, reply['ok']
     assert_equal 'stop_failed', reply['code']
     applies = @runner.calls.select { |c| c[0] == 'apply' }
-    assert_equal [['apply', 'stop', 'citri-qwen4.service']], applies
+    assert_equal [['apply', 'stop', 'qwen4']], applies
   end
 
-  def test_start_on_failed_unit_resets_first
-    @runner.states = { 'citri-qwen4.service' => 'failed' }
+  def test_start_on_failed_backend_resets_first
+    @runner.states = { 'qwen4' => 'failed' }
     reply = request({'action' => 'start', 'backend' => 'qwen4', 'token' => TOKEN})
 
     assert_equal true, reply['ok']
     kinds = @runner.calls.map { |c| c[0] }
     assert_equal ['is-active', 'reset-failed', 'apply'], kinds.first(3)
-    assert_equal 'citri-qwen4.service', @runner.calls[1][1]
+    assert_equal 'qwen4', @runner.calls[1][1]
+  end
+
+  # Discovered-catalog plan (PO 2026-12-27, "découvert = pilotable"): a
+  # daemon injected with a third name must report and control it, with no
+  # static two-unit allowlist. Unknown names stay rejected.
+  def test_discovered_third_backend_is_reported_and_controllable
+    runner = FakeRunner.new
+    runner.states = { 'qwen4' => 'active', 'muse' => 'inactive', 'ora' => 'inactive' }
+    socket = File.join(@dir, 'discovered.sock')
+    daemon = Citri::Dashboard::Server::Daemon.new(
+      socket_path: socket, token_path: @token_path, audit_path: @audit_path,
+      runner: runner, logger: @logger, backends: %w[qwen4 muse ora]
+    )
+    thread = daemon.serve_thread
+    begin
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      assert_equal true, status['ok']
+      assert_equal %w[qwen4 muse ora], status['backends'].map { |b| b['backend'] }
+      refute status['backends'].any? { |b| b.key?('unit') }
+
+      reply = request_on(socket, { 'action' => 'start', 'backend' => 'ora', 'token' => TOKEN })
+      assert_equal true, reply['ok']
+      assert_includes runner.calls, ['apply', 'start', 'ora']
+
+      runner.calls.clear
+      reply = request_on(socket, { 'action' => 'switch', 'backend' => 'ora', 'token' => TOKEN, 'confirm' => true })
+      assert_equal true, reply['ok']
+      applies = runner.calls.select { |c| c[0] == 'apply' }
+      assert_equal ['apply', 'stop', 'qwen4'], applies[0], 'switch stops the active other first'
+      assert_equal ['apply', 'start', 'ora'], applies[1]
+
+      bogus = request_on(socket, { 'action' => 'start', 'backend' => 'sshd', 'token' => TOKEN })
+      assert_equal 'invalid_backend', bogus['code']
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # Empty injected plan: status still answers, with no backends; nothing is
+  # controllable (every non-status action is invalid_backend).
+  def test_empty_backends_plan_statuses_empty_and_rejects_actions
+    runner = FakeRunner.new
+    socket = File.join(@dir, 'empty.sock')
+    daemon = Citri::Dashboard::Server::Daemon.new(
+      socket_path: socket, token_path: @token_path, audit_path: @audit_path,
+      runner: runner, logger: @logger, backends: []
+    )
+    thread = daemon.serve_thread
+    begin
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      assert_equal true, status['ok']
+      assert_equal [], status['backends']
+      reply = request_on(socket, { 'action' => 'start', 'backend' => 'qwen4', 'token' => TOKEN })
+      assert_equal 'invalid_backend', reply['code']
+      assert_empty runner.calls
+    ensure
+      daemon.stop
+      thread&.kill
+    end
   end
 
   def test_action_timeout_reports_timeout_code
@@ -369,7 +431,8 @@ class ServerDaemonTest < Minitest::Test
     socket2 = File.join(@dir, 'control2.sock')
     daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: socket2, token_path: @token_path,
-      audit_path: @audit_path, runner: runner, logger: @logger, guard: 0.2
+      audit_path: @audit_path, runner: runner, logger: @logger, guard: 0.2,
+      backends: %w[qwen4 muse]
     )
     thread = daemon.serve_thread
     begin
@@ -407,7 +470,8 @@ class ServerDaemonTest < Minitest::Test
     socket2 = File.join(@dir, 'kill.sock')
     daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: socket2, token_path: @token_path,
-      audit_path: @audit_path, runner: runner, logger: @logger, guard: 0.2
+      audit_path: @audit_path, runner: runner, logger: @logger, guard: 0.2,
+      backends: %w[qwen4 muse]
     )
     daemon.define_singleton_method(:kill_child) { |pid| @killed_pids << pid }
     daemon.instance_variable_set(:@killed_pids, [])
@@ -438,7 +502,7 @@ class ServerDaemonTest < Minitest::Test
     daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: socket2, token_path: @token_path,
       audit_path: @audit_path, runner: SleepingRunner.new(seconds: 35),
-      logger: @logger
+      logger: @logger, backends: %w[qwen4 muse]
     )
     thread = daemon.serve_thread
     begin
@@ -463,10 +527,10 @@ class ServerDaemonTest < Minitest::Test
   def test_engine_exited_code_reaches_bridge_caller_unchanged
     socket2 = File.join(@dir, 'engine-exited.sock')
     runner = FakeRunner.new
-    runner.apply_results = { ['start', 'citri-qwen4.service'] => ['code=engine_exited', '', runner.status_fail(1)] }
+    runner.apply_results = { ['start', 'qwen4'] => ['code=engine_exited', '', runner.status_fail(1)] }
     daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: socket2, token_path: @token_path,
-      audit_path: @audit_path, runner: runner, logger: @logger
+      audit_path: @audit_path, runner: runner, logger: @logger, backends: %w[qwen4 muse]
     )
     thread = daemon.serve_thread
     begin
@@ -544,7 +608,8 @@ class ServerDaemonTest < Minitest::Test
     runner = SlowRunner.new(states: {}, gate: gate)
     daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: @socket_path, token_path: @token_path,
-      audit_path: @audit_path, runner: runner, logger: @logger
+      audit_path: @audit_path, runner: runner, logger: @logger,
+      backends: %w[qwen4 muse]
     )
     # reuse the already-bound @socket_path: stop the setup daemon first
     @daemon.stop
@@ -595,7 +660,8 @@ class ServerDaemonTest < Minitest::Test
     socket = File.join(@dir, 'sup.sock')
     daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: socket, token_path: @token_path,
-      audit_path: @audit_path, runner: runner, logger: @logger
+      audit_path: @audit_path, runner: runner, logger: @logger,
+      backends: %w[qwen4 muse]
     )
     thread = daemon.serve_thread
     begin
@@ -668,7 +734,7 @@ class ServerDaemonTest < Minitest::Test
     socket = File.join(@dir, 'update.sock')
     daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: socket, token_path: @token_path, audit_path: @audit_path,
-      runner: @runner, logger: @logger, guard: guard,
+      runner: @runner, logger: @logger, guard: guard, backends: %w[qwen4 muse],
       updater: updater,
       on_restart: restarts ? -> { restarts << 1 } : nil
     )
@@ -791,7 +857,7 @@ class ServerDaemonTest < Minitest::Test
     updater = FakeUpdater.new
     daemon = Citri::Dashboard::Server::Daemon.new(
       socket_path: socket, token_path: @token_path, audit_path: @audit_path,
-      runner: runner, logger: @logger, updater: updater
+      runner: runner, logger: @logger, updater: updater, backends: %w[qwen4 muse]
     )
     thread = daemon.serve_thread
     begin
@@ -916,6 +982,13 @@ class ServerServeMonolithTest < Minitest::Test
 
   def setup
     @dir = Dir.mktmpdir('citri-serve-test')
+    # Explicit CITRI_CONFIG_DIR (mirrors BuildRouterDefaultEngineTest): the
+    # daemon's plan and the router's catalog both discover from here, so the
+    # monolith test must not depend on the host's ~/.config/citri-server.
+    @catalog_dir = File.join(@dir, 'catalog')
+    FileUtils.mkdir_p(@catalog_dir)
+    File.write(File.join(@catalog_dir, 'config_muse.ru'), "MODELS = ['muse']\n")
+    File.write(File.join(@catalog_dir, 'config_qwen4.ru'), "MODELS = ['qwen3-32b']\n")
     @conf = File.join(@dir, 'server.conf')
     File.write(@conf, <<~CONF)
       CITRI_USER='deploy'
@@ -926,6 +999,7 @@ class ServerServeMonolithTest < Minitest::Test
       CITRI_SERVER_TOKEN_FILE='#{@dir}/token'
       CITRI_SERVER_AUDIT_LOG='#{@dir}/audit.jsonl'
       CITRI_API_KEY='tok-aaaa-1234'
+      CITRI_CONFIG_DIR='#{@catalog_dir}'
     CONF
     File.write(File.join(@dir, 'token'), TOKEN)
     File.chmod(0o600, File.join(@dir, 'token'))
@@ -977,7 +1051,8 @@ class ServerServeMonolithTest < Minitest::Test
     payload = JSON.parse(res.body)
     assert_equal true, payload['ok']
     states = payload['backends'].to_h { |b| [b['backend'], b['state']] }
-    assert_equal({ 'qwen4' => 'inactive', 'muse' => 'inactive' }, states)
+    assert_equal({ 'muse' => 'inactive', 'qwen4' => 'inactive' }, states)
+    refute payload['backends'].any? { |b| b.key?('unit') }, 'status entries carry backend names, not units'
 
     # /control/action reaches the supervisor through the daemon.
     uri = URI.parse("http://127.0.0.1:#{port}/control/action")
@@ -1606,7 +1681,7 @@ class ServerSupervisorRunnerTest < Minitest::Test
     runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
 
     %w[start stop restart switch].each do |action|
-      _out, _err, status = runner.call_guarded(:apply, action, 'citri-qwen4.service', pid_box: [nil])
+      _out, _err, status = runner.call_guarded(:apply, action, 'qwen4', pid_box: [nil])
       assert status.success?, "#{action} must succeed"
     end
     assert_equal [['start', 'qwen4'], ['stop', 'qwen4'], ['restart', 'qwen4'], ['switch', 'qwen4']],
@@ -1617,7 +1692,7 @@ class ServerSupervisorRunnerTest < Minitest::Test
     sup = RecordingSupervisor.new(ok: false, code: 'port_exhausted')
     runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
 
-    out, _err, status = runner.call_guarded(:apply, 'start', 'citri-qwen4.service', pid_box: [nil])
+    out, _err, status = runner.call_guarded(:apply, 'start', 'qwen4', pid_box: [nil])
     refute status.success?
     assert_includes out, 'port_exhausted'
   end
@@ -1625,7 +1700,7 @@ class ServerSupervisorRunnerTest < Minitest::Test
   def test_is_active_translates_ready_to_active
     sup = RecordingSupervisor.new
     runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
-    assert_equal 'active', runner.is_active('citri-qwen4.service')
+    assert_equal 'active', runner.is_active('qwen4')
   end
 
   def test_is_active_translates_every_supervisor_state
@@ -1642,7 +1717,7 @@ class ServerSupervisorRunnerTest < Minitest::Test
     cases.each do |state, expected|
       sup = RecordingSupervisor.new(state: state)
       runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
-      assert_equal expected, runner.is_active('citri-qwen4.service'), "supervisor state #{state.inspect}"
+      assert_equal expected, runner.is_active('qwen4'), "supervisor state #{state.inspect}"
     end
   end
 
@@ -1652,7 +1727,7 @@ class ServerSupervisorRunnerTest < Minitest::Test
     runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
     pid_box = [nil]
     threads_before = Thread.list.size
-    thread = Thread.new { runner.call_guarded(:apply, 'start', 'citri-qwen4.service', pid_box: pid_box) }
+    thread = Thread.new { runner.call_guarded(:apply, 'start', 'qwen4', pid_box: pid_box) }
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
     sleep 0.01 until pid_box[0] == 4242 || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
     assert_equal 4242, pid_box[0], 'watcher must copy the supervisor pid into pid_box while apply runs'
@@ -1668,7 +1743,7 @@ class ServerSupervisorRunnerTest < Minitest::Test
     sup = NilThenEntrySupervisor.new(gate, { state: 'starting', pid: 4242, port: 9911, models: [] })
     runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
     pid_box = [nil]
-    thread = Thread.new { runner.call_guarded(:apply, 'start', 'citri-qwen4.service', pid_box: pid_box) }
+    thread = Thread.new { runner.call_guarded(:apply, 'start', 'qwen4', pid_box: pid_box) }
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
     sleep 0.01 until pid_box[0] == 4242 || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
     assert_equal 4242, pid_box[0],
