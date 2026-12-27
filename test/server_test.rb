@@ -578,7 +578,7 @@ class ServerDaemonTest < Minitest::Test
     request({'action' => 'start', 'backend' => 'qwen4', 'token' => TOKEN})
     entry = last_audit
     assert_equal ControlTestHelpers::TOKEN, TOKEN
-    assert_equal %w[ts action backend unit result code exit_status duration_ms error token_ok],
+    assert_equal %w[ts action backend result code exit_status duration_ms error token_ok],
                  entry.keys
     assert_equal 'ok', entry['result']
     assert_nil entry['code']

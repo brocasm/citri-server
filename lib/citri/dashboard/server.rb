@@ -24,7 +24,6 @@ module Citri
     # (SupervisorRunner in production, fakes in tests): engine control goes
     # straight to the router supervisor — no privileged helpers anywhere (P5).
     module Server
-      BACKENDS = { 'qwen4' => 'citri-qwen4.service', 'muse' => 'citri-muse.service' }.freeze
       ACTIONS = %w[status start stop restart switch update].freeze
       MUTATING = %w[start stop restart switch update].freeze
       CONFIRM_REQUIRED = %w[stop restart switch update].freeze
@@ -45,7 +44,7 @@ module Citri
       CODES = %w[invalid_request invalid_action invalid_backend bad_token busy timeout
                  spawn_failed stop_failed start_failed update_failed unknown_error
                  engine_exited model_not_loaded port_exhausted restart_limit restart_refused].freeze
-      AUDIT_KEYS = %w[ts action backend unit result code exit_status duration_ms error token_ok].freeze
+      AUDIT_KEYS = %w[ts action backend result code exit_status duration_ms error token_ok].freeze
 
       class Error < StandardError
         attr_reader :exit_status
@@ -57,8 +56,13 @@ module Citri
       end
 
       class Daemon
+        # `backends:` is the boot-time discovered catalog's backend names, in
+        # discover order (serve injects it once; default [] for direct
+        # construction). Request payloads are allowlisted against this list
+        # before any action — never against a static map.
         def initialize(socket_path:, token_path:, audit_path:, runner: nil,
-                     logger: $stderr, guard: ACTION_TIMEOUT, updater: nil, on_restart: nil)
+                     logger: $stderr, guard: ACTION_TIMEOUT, updater: nil, on_restart: nil,
+                     backends: [])
           @socket_path = socket_path
           @token_path = token_path
           @audit_path = audit_path
@@ -67,6 +71,7 @@ module Citri
           @guard = guard
           @updater = updater
           @on_restart = on_restart
+          @backends = Array(backends).map(&:to_s)
           @restart_pending = false
           @restart_mutex = Mutex.new
           @mutex = Mutex.new
@@ -168,8 +173,8 @@ module Citri
           backend = req['backend']
           # `update` needs no backend (the server owns the gem list); any
           # backend field on it is ignored. Other non-status actions require
-          # an allowlisted backend.
-          if action != 'status' && action != 'update' && !(backend.is_a?(String) && BACKENDS.key?(backend))
+          # a discovered backend.
+          if action != 'status' && action != 'update' && !(backend.is_a?(String) && @backends.include?(backend))
             audit(req, 'invalid_backend', token_ok: true)
             return error_reply(req, 'invalid_backend')
           end
@@ -242,9 +247,9 @@ module Citri
         end
 
         def status_reply(req, token_ok:)
-          backends = BACKENDS.map do |name, unit|
-            state = runner_state(unit)
-            { 'backend' => name, 'unit' => unit, 'state' => state, 'active' => state == 'active' }
+          backends = @backends.map do |name|
+            state = runner_state(name)
+            { 'backend' => name, 'state' => state, 'active' => state == 'active' }
           end
           {
             'ok' => true, 'action' => 'status', 'busy' => @mutex.locked?,
@@ -252,18 +257,17 @@ module Citri
           }
         end
 
-        def runner_state(unit)
-          @runner.is_active(unit)
+        def runner_state(backend)
+          @runner.is_active(backend)
         rescue StandardError
           'unknown'
         end
 
         def run_mutating_action(req, action, backend)
-          unit = BACKENDS.fetch(backend)
           case action
-          when 'start', 'restart' then start_or_restart(req, action, backend, unit)
-          when 'stop' then simple_action(req, 'stop', backend, unit)
-          when 'switch' then switch_action(req, backend, unit)
+          when 'start', 'restart' then start_or_restart(req, action, backend)
+          when 'stop' then simple_action(req, 'stop', backend)
+          when 'switch' then switch_action(req, backend)
           end
         end
 
@@ -322,79 +326,79 @@ module Citri
           false
         end
 
-        def start_or_restart(req, action, backend, unit)
-          if runner_state(unit) == 'failed'
+        def start_or_restart(req, action, backend)
+          if runner_state(backend) == 'failed'
             begin
-              @runner.reset_failed(unit)
+              @runner.reset_failed(backend)
             rescue StandardError
               # best-effort; the start attempt below reports the real failure
             end
           end
-          simple_action(req, action, backend, unit)
+          simple_action(req, action, backend)
         end
 
-        def simple_action(req, action, backend, unit)
+        def simple_action(req, action, backend)
           started = monotonic_ms
-          out, err, status = guarded_call(:apply, action, unit)
+          out, err, status = guarded_call(:apply, action, backend)
           exit_status = status.exitstatus || (status.success? ? 0 : 1)
           duration = monotonic_ms - started
           ok = status.success?
           # W3-T2: the runner may carry a supervisor code (engine_exited,
           # port_exhausted...) — prefer it over the generic "<action>_failed".
           code = ok ? nil : runner_code(out) || "#{action}_failed"
-          audit(req, ok ? 'ok' : "#{action}_failed", token_ok: true,
-                unit: unit, exit_status: exit_status, duration_ms: duration,
+          audit(req, ok ? 'ok' : "#{action}_failed", token_ok: true, backend: backend,
+                exit_status: exit_status, duration_ms: duration,
                 error: trunc(err))
-          { 'ok' => ok, 'action' => action, 'backend' => backend, 'unit' => unit,
+          { 'ok' => ok, 'action' => action, 'backend' => backend,
             'exit_status' => exit_status, 'duration_ms' => duration,
             'code' => code, 'error' => ok ? nil : trunc(err) }
         rescue TimeoutError
-          audit(req, 'timeout', token_ok: true, unit: unit, duration_ms: monotonic_ms - started)
-          error_reply(req, 'timeout', unit: unit)
+          audit(req, 'timeout', token_ok: true, backend: backend, duration_ms: monotonic_ms - started)
+          error_reply(req, 'timeout')
         rescue StandardError => e
-          audit(req, 'spawn_failed', token_ok: true, unit: unit, error: trunc(e.message))
-          error_reply(req, 'spawn_failed', unit: unit, error: e.message)
+          audit(req, 'spawn_failed', token_ok: true, backend: backend, error: trunc(e.message))
+          error_reply(req, 'spawn_failed', error: e.message)
         end
 
-        def switch_action(req, backend, unit)
-          # Stop every other allowlisted unit that is active, in allowlist order.
-          BACKENDS.each do |name, other|
-            next if other == unit
+        def switch_action(req, backend)
+          # Stop every other discovered backend that is active, in discover order.
+          @backends.each do |other|
+            next if other == backend
             next unless runner_state(other) == 'active'
 
             started = monotonic_ms
             _out, err, status = guarded_call(:apply, 'stop', other)
             unless status.success?
-              audit(req, 'stop_failed', token_ok: true, unit: other,
+              audit(req, 'stop_failed', token_ok: true, backend: other,
                     exit_status: status.exitstatus, duration_ms: monotonic_ms - started,
                     error: trunc(err))
-              return error_reply(req, 'stop_failed', unit: other, error: trunc(err))
+              return error_reply(req, 'stop_failed', error: trunc(err))
             end
           end
 
           # Target already active? ok:true without a start call.
-          if runner_state(unit) == 'active'
-            audit(req, 'ok', token_ok: true, unit: unit, exit_status: 0, duration_ms: 0)
-            return { 'ok' => true, 'action' => 'switch', 'backend' => backend, 'unit' => unit,
+          if runner_state(backend) == 'active'
+            audit(req, 'ok', token_ok: true, backend: backend, exit_status: 0, duration_ms: 0)
+            return { 'ok' => true, 'action' => 'switch', 'backend' => backend,
                      'exit_status' => 0, 'duration_ms' => 0, 'code' => nil, 'error' => nil }
           end
 
           started = monotonic_ms
-          _out, err, status = guarded_call(:apply, 'start', unit)
+          _out, err, status = guarded_call(:apply, 'start', backend)
           ok = status.success?
           code = ok ? nil : runner_code(_out) || 'start_failed'
-          audit(req, ok ? 'ok' : 'start_failed', token_ok: true, unit: unit,
+          audit(req, ok ? 'ok' : 'start_failed', token_ok: true, backend: backend,
                 exit_status: status.exitstatus, duration_ms: monotonic_ms - started,
                 error: ok ? nil : trunc(err))
-          { 'ok' => ok, 'action' => 'switch', 'backend' => backend, 'unit' => unit,
+          { 'ok' => ok, 'action' => 'switch', 'backend' => backend,
             'exit_status' => status.exitstatus, 'duration_ms' => monotonic_ms - started,
             'code' => code, 'error' => ok ? nil : trunc(err) }
         rescue TimeoutError
-          audit(req, 'timeout', token_ok: true, unit: unit)
-          error_reply(req, 'timeout', unit: unit)
+          audit(req, 'timeout', token_ok: true, backend: backend)
+          error_reply(req, 'timeout')
         rescue StandardError => e
-          audit(req, 'spawn_failed', token_ok: true, unit: unit, error: trunc(e.message))
-          error_reply(req, 'spawn_failed', unit: unit, error: e.message)
+          audit(req, 'spawn_failed', token_ok: true, backend: backend, error: trunc(e.message))
+          error_reply(req, 'spawn_failed', error: e.message)
         end
 
         # Wall-clock guard around the runner call: on timeout, TERM then KILL
@@ -461,13 +465,12 @@ module Citri
 
         # --- audit ---
 
-        def audit(req, code, token_ok:, unit: nil, exit_status: nil,
+        def audit(req, code, token_ok:, backend: nil, exit_status: nil,
                   duration_ms: nil, error: nil)
           entry = {
             'ts' => Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S.%3NZ'),
             'action' => trunc_action(req['action']),
-            'backend' => req['backend'].is_a?(String) ? req['backend'][0, 64] : nil,
-            'unit' => unit,
+            'backend' => backend.is_a?(String) ? backend[0, 64] : (req['backend'].is_a?(String) ? req['backend'][0, 64] : nil),
             'result' => code == 'ok' ? 'ok' : 'error',
             'code' => code == 'ok' ? nil : code,
             'exit_status' => exit_status,
@@ -528,11 +531,11 @@ module Citri
           m && m[1]
         end
 
-        def error_reply(req, code, unit: nil, error: nil)
+        def error_reply(req, code, error: nil)
           { 'ok' => false,
             'action' => trunc_action(req && req['action']),
             'backend' => req && req['backend'].is_a?(String) ? req['backend'][0, 64] : nil,
-            'unit' => unit, 'code' => code, 'error' => error }
+            'code' => code, 'error' => error }
         end
 
         def monotonic_ms
@@ -639,7 +642,8 @@ module Citri
           daemon = daemon_factory&.call(paths, runner, stderr) ||
                    Daemon.new(socket_path: paths[:socket_path], token_path: paths[:token_path],
                               audit_path: paths[:audit_path], runner: runner, logger: stderr,
-                              on_restart: on_restart)
+                              on_restart: on_restart,
+                              backends: discovered_backend_names(conf))
           daemon_thread = Thread.new { daemon.serve_thread }
           wait_for_socket(paths[:socket_path], daemon_thread)
           # P5 hotfix 7 (gpu-box prod crash): the daemon keeps the runner,
@@ -783,6 +787,16 @@ module Citri
         'rackup'
       end
 
+      # Discovered catalog backend names, in discover order, for the daemon's
+      # control plan. One boot-time discover (same source as build_router /
+      # production_supervisor); discovery failure degrades to an empty plan —
+      # status still answers, no action is accepted — never a crash.
+      def self.discovered_backend_names(conf)
+        Router::Catalog.discover(Config.config_dir(conf)).keys.map(&:to_s)
+      rescue StandardError
+        []
+      end
+
       def self.production_supervisor(conf)
         # Under systemd with user-local gems `rackup` is not on PATH: resolve
         # the real binstub and substitute it for engine_argv's argv[0].
@@ -903,12 +917,13 @@ module Citri
         # (P5 hotfix2: production serve passes a SupervisorRunner here).
         attr_reader :supervisor
 
-        def is_active(unit)
-          state_of(@supervisor.status(backend_of(unit)))
+        # The daemon speaks backend names (discovered catalog); the
+        # supervisor validates against its own catalog. No unit mapping.
+        def is_active(backend)
+          state_of(@supervisor.status(backend))
         end
 
-        def apply(action, unit)
-          backend = backend_of(unit)
+        def apply(action, backend)
           reply = @supervisor.public_send(action, backend)
           return [nil, '', status_ok] if reply.is_a?(Hash) && reply[:ok]
 
@@ -918,14 +933,14 @@ module Citri
           ["code=#{code || 'unknown'}", '', status_fail]
         end
 
-        # Daemon resets a failed unit before starting it: the supervisor has no
-        # reset — a failed engine can be started again directly (P5-D13).
-        def reset_failed(_unit); end
+        # Daemon resets a failed backend before starting it: the supervisor
+        # has no reset — a failed engine can be started again directly (P5-D13).
+        def reset_failed(_backend); end
 
         def call_guarded(method, *args, pid_box: nil)
           watcher = nil
           if pid_box && method == :apply
-            backend = backend_of(args[1])
+            backend = args[1]
             # ponytail: 50 ms poll of the supervisor entry — the pid is only
             # read by the daemon on the 300 s guard timeout; a supervisor
             # pid-observer callback is the upgrade if the poll ever matters.
@@ -959,10 +974,6 @@ module Citri
           when 'failed' then 'failed'
           else 'inactive'
           end
-        end
-
-        def backend_of(unit)
-          BACKENDS.key(unit) || unit
         end
 
         def status_ok
