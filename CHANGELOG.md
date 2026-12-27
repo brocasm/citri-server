@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Citri::HFCache` (download + resume on first start); discoverable as backend
   `ora` / `Muse-Glimmer-1.5-30B-Ora-3.1bpw` (`recode: false`: the 3.1bpw
   scales vary within 256 weights, so the fast Q4_K recode raises RecodeError).
+- Switch progress: fine supervisor phases (`stopping`/`waiting_ready`/`restarting`), `/control/status` step journal + `log_tail` on failure, 1 s/5 s adaptive polling with `busy` held until stable, and the Engine control progress panel.
+- Settings default-engine select: choose the engine started at the next citri-server boot (or None) via `CITRI_AUTOUP_BACKENDS`; `/control/settings` now exposes `default_engine` + `catalog`, and settings errors surface the server error code.
 
 ### Changed
 - Control daemon plan now follows the discovered catalog (boot-time
@@ -22,12 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the Controls select lists the discovered backends.
 
 ### Fixed
-- `install` creates the audit log's parent directory (default
-  `/var/lib/citri-server`) and hands it to the install user — the daemon
-  previously hit ENOENT on every audit write and lost history.
-- `install` preserves `CITRI_API_KEY` from a legacy conf (pre-rename
-   `CITRI_CONTROL_*` keys) the new parser rejects, instead of silently
-   generating a fresh key and rotating the live credential.
 - Supervisor reaper polls the non-blocking `reap` probe (WNOHANG in production)
   instead of treating one `false` as child death — a live, still-loading engine
   was wrongly marked `engine_exited` ~0.5 s after spawn.
@@ -43,14 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a switch that stops the active engine, waits for VRAM and boots the target
   previously reported `timeout` while the daemon completed it in the background.
 
-### Added
-- Switch progress: fine supervisor phases (`stopping`/`waiting_ready`/`restarting`), `/control/status` step journal + `log_tail` on failure, 1 s/5 s adaptive polling with `busy` held until stable, and the Engine control progress panel.
-- Settings default-engine select: choose the engine started at the next citri-server boot (or None) via `CITRI_AUTOUP_BACKENDS`; `/control/settings` now exposes `default_engine` + `catalog`, and settings errors surface the server error code.
-- Info tab update button: manually install available updates for the
-  dashboard, `citri` and catalog backends from RubyGems (SHA-256 verified), then
-  restart the service; no background auto-update.
-- Release workflow pushes `citri-server` to RubyGems (idempotent,
-  token only as `GEM_HOST_API_KEY` in an ephemeral container).
+## v0.1.9 — 2026-12-26
 
 ### Changed
 - Executable renamed `citri-control` → `citri-server`: the `exe/citri-server`
@@ -60,11 +49,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   regenerate the unit/conf with the new names and paths.
 
 ### Fixed
+- `install` creates the audit log's parent directory (default
+  `/var/lib/citri-server`) and hands it to the install user — the daemon
+  previously hit ENOENT on every audit write and lost history.
+- `install` preserves `CITRI_API_KEY` from a legacy conf (pre-rename
+  `CITRI_CONTROL_*` keys) the new parser rejects, instead of silently
+  generating a fresh key and rotating the live credential.
 - Update action no longer reports `install_failed` on engine gems: per-gem
   install budget raised 180 s → 900 s and `UPDATE_TIMEOUT` to outlive the
   whole gem list (engine gems compile llama.cpp from source on install).
   Installed versions are now visible to the running process (gem cache
   refresh after each install).
+
+## v0.1.8 — 2026-12-26
+
+## v0.1.7 — 2026-12-26
+
+### Added
+- Info tab update button: manually install available updates for the
+  dashboard, `citri` and catalog backends from RubyGems (SHA-256 verified), then
+  restart the service; no background auto-update.
+- Release workflow pushes `citri-server` to RubyGems (idempotent,
+  token only as `GEM_HOST_API_KEY` in an ephemeral container).
+
+### Fixed
 - Gem build now hard-requires `lib/citri/dashboard/build/index.html` (build stays gitignored; the gate prevents shipping a dashboard-less gem).
 - Engine gem versions/update badges resolve gems whose extension lives
   under `ext/citri/engine/`; dashboard update status now uses RubyGems instead
