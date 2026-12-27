@@ -82,6 +82,22 @@ class RouterSupervisorTest < Minitest::Test
   # Build a supervisor sharing this test's fakes, with a different `watch`
   # flag (reaper on/off). The default setup supervisor has `watch: false`.
   def make_supervisor(watch:)
+    # `reap` is both a predicate (`child_dead?`) and a blocking wait2
+    # (`start_reaper`). Block only for the reaper's own wait, so
+    # `child_dead?`/`wait_ready` stay non-blocking in the reaper thread.
+    blocking_reap = lambda do |pid|
+      if caller(1..1).first&.include?('start_reaper')
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+        until @children[pid].nil? || @children[pid].alive == false
+          raise 'blocking reap timed out' if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+          sleep 0.005
+        end
+        true
+      else
+        @children[pid]&.alive == false
+      end
+    end
     sup = Citri::Router::Supervisor.new(
       catalog: CATALOG,
       spawn: ->(_argv, _io) {
@@ -91,7 +107,7 @@ class RouterSupervisorTest < Minitest::Test
         pid
       },
       kill: ->(pid, sig) { @children[pid]&.kill(sig) },
-      reap: ->(pid) { @children[pid]&.alive == false },
+      reap: blocking_reap,
       log_io: ->(_backend) { @logs.fetch(_backend) },
       sleep: ->(_seconds) { nil },
       clock: @clock,
@@ -539,7 +555,12 @@ class RouterSupervisorTest < Minitest::Test
   def test_reaper_ignores_death_while_stopping
     sup = make_supervisor(watch: true)
     sup.start('qwen4')
+    # Child death lands during TERM; reaper must ignore it (state `stopping`).
+    pid = sup.status('qwen4')[:pid]
+    assert pid, 'child spawned'
     assert_equal true, sup.stop('qwen4')[:ok]
+    # Give the reaper a chance to (incorrectly) run before asserting.
+    sleep 0.1
     st = sup.status('qwen4')
     assert_equal 'stopped', st[:state]
     assert_equal 0, st[:attempts]

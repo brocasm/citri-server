@@ -27,6 +27,9 @@ module Citri
       # stop waits for the real exit and escalates to KILL after TERM_GRACE.
       TERM_GRACE = 15
       TERM_DEADLINE = 90
+      JOURNAL_MAX = 20
+      BUSY_STATES = %w[starting waiting_ready ready restarting stopping].freeze
+      RUNNING_STATES = %w[starting waiting_ready ready restarting].freeze
 
       attr_writer :prober, :sleep, :reserve, :spawn
 
@@ -64,7 +67,7 @@ module Citri
 
         @mutex.synchronize do
           current = @engines[backend]
-          if current && %w[starting ready restarting].include?(current[:state])
+          if current && BUSY_STATES.include?(current[:state])
             return { ok: false, code: 'busy', error: 'engine busy' }
           end
 
@@ -72,7 +75,8 @@ module Citri
           # is stamped when the engine becomes ready (uptime anchor).
           @engines[backend] = { ru: entry[:ru], models: entry[:models], pid: nil, port: nil,
                                 state: 'starting', attempts: 0, log: +'',
-                                requests: 0, started_at: nil }
+                                requests: 0, started_at: nil, phase_since: nil, journal: [] }
+          transition(@engines[backend], 'starting', step: 'starting')
         end
 
         spawn_with_retry(backend, deadline)
@@ -80,18 +84,22 @@ module Citri
 
       # Stop the engine: TERM to the child pid, then `stopped`.
       def stop(backend)
-        entry = @engines[backend]
-        return { ok: false, code: 'invalid_backend', error: "unknown backend #{backend.inspect}" } unless entry
-        return { ok: true, code: nil } if entry[:state] == 'stopped'
+        @mutex.synchronize do
+          entry = @engines[backend]
+          return { ok: false, code: 'invalid_backend', error: "unknown backend #{backend.inspect}" } unless entry
+          return { ok: true, code: nil } if entry[:state] == 'stopped'
 
+          reset_journal(entry)
+          transition(entry, 'stopping', step: 'stopping')
+        end
         terminate(backend)
-        @mutex.synchronize { entry[:state] = 'stopped' }
+        @mutex.synchronize { transition(@engines[backend], 'stopped', step: 'stopped') }
         { ok: true, code: nil }
       end
 
       # Stop every engine that is running, then start `backend`.
       def switch(backend)
-        running = @engines.select { |_name, entry| %w[starting ready restarting].include?(entry[:state]) }
+        running = @engines.select { |_name, entry| RUNNING_STATES.include?(entry[:state]) }
         running.each_key do |name|
           next if name == backend
 
@@ -113,12 +121,21 @@ module Citri
           return { ok: false, code: 'restart_refused', error: 'abort-class exit: not restarted' }
         end
 
-        terminate(backend)
         @mutex.synchronize do
-          entry[:state] = 'restarting'
+          reset_journal(entry)
+          transition(entry, 'stopping', step: 'stopping')
+        end
+        terminate(backend)
+        backoff = @mutex.synchronize do
           entry[:attempts] += 1
-          backoff = BACKOFF[entry[:attempts] - 1] || BACKOFF.last
-          @sleep.call(backoff)
+          transition(entry, 'restarting', step: 'restarting', detail: "attempt #{entry[:attempts]}")
+          BACKOFF[entry[:attempts] - 1] || BACKOFF.last
+        end
+        @sleep.call(backoff) # PO-2: outside @mutex so status can read `restarting`
+        @mutex.synchronize do
+          return { ok: false, code: 'busy', error: 'restart superseded' } unless entry[:state] == 'restarting'
+
+          transition(entry, 'starting', step: 'starting')
         end
         spawn_with_retry(backend, deadline)
       end
@@ -191,6 +208,31 @@ module Citri
 
       private
 
+      # One clock tick shared by phase_since and the journal entry. Caller
+      # holds @mutex. Returns ts.
+      def transition(entry, state, step: nil, detail: nil)
+        ts = @clock.call
+        entry[:state] = state
+        entry[:phase_since] = ts
+        append_journal(entry, ts, step, detail) if step
+        ts
+      end
+
+      def append_journal(entry, ts, step, detail)
+        item = { ts: ts, step: step }
+        item[:detail] = detail if detail
+        entry[:journal] = (Array(entry[:journal]) + [item]).last(JOURNAL_MAX)
+      end
+
+      # Journal-only note; no state change. Caller holds @mutex.
+      def note(entry, step, detail: nil, ts: nil)
+        append_journal(entry, ts || @clock.call, step, detail)
+      end
+
+      def reset_journal(entry)
+        entry[:journal] = []
+      end
+
       # Reserve a port (3 attempts, P5-D4), spawn the child, then wait for
       # readiness. On EADDRINUSE-class death: retry with a fresh port; after
       # MAX_ATTEMPTS reserve failures: `port_exhausted`.
@@ -204,28 +246,30 @@ module Citri
           @mutex.synchronize do
             entry[:pid] = pid
             entry[:port] = port
+            note(entry, 'spawning')
           end
           start_reaper(backend, pid) if @watch
+          @mutex.synchronize { transition(entry, 'waiting_ready', step: 'waiting_ready') }
 
           result = wait_ready(backend, port, deadline)
           result[:port] = port
           if result[:ok]
             @mutex.synchronize do
-              entry[:state] = 'ready'
               entry[:code] = nil
-              entry[:started_at] = @clock.call # HF15: uptime anchor
+              entry[:started_at] = transition(entry, 'ready', step: 'ready') # HF15: uptime anchor
             end
             return result
           end
 
           # Not ready: the child is dead (engine_exited) or alive (timeout).
           pid = entry[:pid]
+          @mutex.synchronize { transition(entry, 'stopping') } # no journal step
           terminate(backend)
           @mutex.synchronize do
-            entry[:state] = 'failed'
             entry[:code] = result[:code]
             entry[:log_tail] = result[:log_tail] if result[:log_tail]
             entry[:pid] = nil
+            transition(entry, 'failed', step: 'failed', detail: result[:code].to_s)
           end
           result[:pid] = pid
           result[:log_tail] ||= log_tail(backend)
@@ -234,9 +278,9 @@ module Citri
           kill_spawned(backend)
           if attempts >= MAX_ATTEMPTS
             @mutex.synchronize do
-              entry[:state] = 'failed'
               entry[:code] = 'port_exhausted'
               entry[:pid] = nil
+              transition(entry, 'failed', step: 'failed', detail: 'port_exhausted')
             end
             return { ok: false, code: 'port_exhausted', error: 'port reservation exhausted' }
           end
@@ -244,9 +288,9 @@ module Citri
           retry
         rescue StandardError => e
           @mutex.synchronize do
-            entry[:state] = 'failed'
             entry[:code] = 'spawn_failed'
             entry[:pid] = nil
+            transition(entry, 'failed', step: 'failed', detail: 'spawn_failed')
           end
           return { ok: false, code: 'spawn_failed', error: e.message }
         end
@@ -293,16 +337,18 @@ module Citri
         @reaper_threads[backend] = Thread.new do
           begin
             @reap.call(pid) # blocks until the child is reaped
-            @mutex.synchronize do
+            failed = @mutex.synchronize do
               entry = @engines[backend]
-              next unless entry && entry[:pid] == pid
-              next unless %w[starting ready restarting].include?(entry[:state])
-
-              entry[:state] = 'failed'
-              entry[:code] = 'engine_exited'
-              entry[:log_tail] = log_tail(backend)
+              if entry && entry[:pid] == pid && RUNNING_STATES.include?(entry[:state])
+                entry[:code] = 'engine_exited'
+                entry[:log_tail] = log_tail(backend)
+                transition(entry, 'failed', step: 'failed', detail: 'engine_exited')
+                true
+              else
+                false
+              end
             end
-            maybe_restart(backend)
+            maybe_restart(backend) if failed
           rescue StandardError
             nil
           end
@@ -317,15 +363,16 @@ module Citri
         return if entry[:attempts] >= MAX_ATTEMPTS
         return if log_tail(backend).match?(FORBIDDEN_RESTART_RE)
 
-        @mutex.synchronize do
+        backoff = @mutex.synchronize do
           entry[:attempts] += 1
-          backoff = BACKOFF[entry[:attempts] - 1] || BACKOFF.last
+          transition(entry, 'restarting', step: 'restarting', detail: "auto attempt #{entry[:attempts]}")
+          BACKOFF[entry[:attempts] - 1] || BACKOFF.last
         end
         @sleep.call(backoff)
         entry = @engines[backend]
-        return unless entry && entry[:state] == 'failed'
+        return unless entry && entry[:state] == 'restarting'
 
-        @mutex.synchronize { entry[:state] = 'starting' }
+        @mutex.synchronize { transition(entry, 'starting', step: 'starting') }
         spawn_with_retry(backend, 600)
       end
 
@@ -354,6 +401,7 @@ module Citri
         pid = entry && entry[:pid]
         return unless pid
 
+        @mutex.synchronize { note(entry, 'terminating') }
         kill_child(backend)
         started = @clock.call
         killed = false
@@ -372,6 +420,7 @@ module Citri
           @sleep.call(POLL_SECONDS)
         end
         reap_thread(backend)&.join(2)
+        @mutex.synchronize { note(entry, 'exited') }
       end
 
       # Kill a child spawned during a failed reserve attempt (best-effort).
