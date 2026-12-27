@@ -2,12 +2,15 @@
 // over /control/status + /control/action, fully injectable like live.js.
 // Never throws: every non-2xx (including 503) becomes { daemonDown: true }.
 
+import { isTransient } from './derive.js';
+
 export function createControlsCore(options = {}) {
   const {
     statusUrl = '/control/status',
     actionUrl = '/control/action',
     settingsUrl = '/control/settings',
     pollMs = 5000,
+    fastPollMs = 1000,
     fetchImpl = (url, init) => fetch(url, init),
     now = () => Date.now(),
     setTimer = (fn, ms) => setTimeout(fn, ms),
@@ -27,6 +30,35 @@ export function createControlsCore(options = {}) {
   let pollTimer = null;
   let inFlight = null; // abort controller of the running refresh
   let stopped = true;
+  let holding = false; // internal only: busy held until a stable refresh (08-04)
+
+  function clearPoll() {
+    if (pollTimer) {
+      clearTimer(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function nextPollMs() {
+    return busy || isTransient(data?.backends) ? fastPollMs : pollMs;
+  }
+
+  function armPoll() {
+    clearPoll();
+    if (stopped) return;
+    pollTimer = setTimer(() => {
+      pollTimer = null;
+      refresh();
+    }, nextPollMs());
+  }
+
+  function releaseAction() {
+    holding = false;
+    busy = false;
+    pendingKind = null;
+    emit();
+    armPoll();
+  }
 
   function emit() {
     onChange({ data, error, busy, pendingKind, updatedAt, daemonDown, settings, settingsError, updateMessage });
@@ -38,7 +70,7 @@ export function createControlsCore(options = {}) {
     if (inFlight) inFlight.abort();
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     inFlight = controller;
-    Promise.resolve()
+    return Promise.resolve()
       .then(() =>
         fetchImpl(statusUrl, {
           cache: 'no-store',
@@ -55,50 +87,68 @@ export function createControlsCore(options = {}) {
         error = null;
         daemonDown = false;
         updatedAt = now();
+        if (holding && !isTransient(data.backends)) {
+          holding = false;
+          busy = false;
+          pendingKind = null;
+        }
         emit();
       })
       .catch(() => {
         if (stopped || inFlight !== controller) return; // superseded by stop
         error = 'control status unavailable';
         daemonDown = true;
+        if (pendingKind !== 'update') {
+          holding = false;
+          busy = false;
+          pendingKind = null;
+        }
         emit();
       })
       .finally(() => {
-        if (inFlight === controller) inFlight = null;
-        if (!stopped) {
-          pollTimer = setTimer(() => {
-            pollTimer = null;
-            refresh();
-          }, pollMs);
+        if (inFlight === controller) {
+          inFlight = null;
+          if (!stopped) armPoll();
         }
       });
   }
 
   // One mutating action: POST once with confirm:true, then refresh immediately.
+  // busy is held until a confirmation/poll refresh shows a stable state
+  // (or the POST fails / the daemon is down); the error, when any, is
+  // applied after the confirmation refresh so it is not wiped by its
+  // `error = null`.
   function action(kind, backend) {
     if (busy) return Promise.resolve(); // no overlapping POSTs
     busy = true;
     pendingKind = kind;
+    holding = false;
     emit();
+    clearPoll();
+    refresh();
+    let failure = null;
     return Promise.resolve()
       .then(() =>
-        fetchImpl(actionUrl, {
+        requestJson(actionUrl, {
           method: 'POST',
           cache: 'no-store',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ action: kind, backend, confirm: true })
         })
       )
-      .then(() => null)
-      .catch(() => {
-        error = `action ${kind} failed`;
-        emit();
+      .catch((err) => {
+        failure = err && err.code ? `action ${kind} failed: ${err.code}` : `action ${kind} failed`;
       })
-      .finally(() => {
-        busy = false;
-        pendingKind = null;
-        emit();
-        refresh();
+      .then(() => refresh())
+      .then(() => {
+        if (failure) {
+          error = failure;
+          releaseAction();
+        } else if (isTransient(data?.backends)) {
+          holding = true; // busy stays; a later stable refresh releases it
+        } else {
+          releaseAction();
+        }
       });
   }
 
