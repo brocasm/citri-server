@@ -113,3 +113,83 @@ cachyos (avec migration conf HF11) = gate final.
 
 Details: `.planning/phases/06-hotfix-backlog/06-PLAN.md`, backlog source
 `.planning/BACKLOG-HOTFIXES.md`.
+
+### Phase 7: Engine par défaut au boot (Captured — explore 2026-12-26)
+
+PO direction (explore 2026-12-26): depuis le dashboard, choisir quel engine
+démarre par défaut au démarrage de `citri-server`, persistance dans
+`~/.config/citri-server/server.conf` via la clé existante `CITRI_AUTOUP_BACKENDS`
+(aucune nouvelle clé, aucun nouvel endpoint). Décisions PO :
+
+- **Défaut unique** : exactement un engine (ou aucun), pas la liste ordonnée.
+  Un save écrase une éventuelle liste `install --autoup` multi-entrées (signalé
+  dans l'aide du select).
+- **Effet au prochain restart** : persistance seule, aucun hot-apply/switch
+  implicite (le flux Engine unit + Switch existant couvre l'immédiat).
+- **Validation au PUT** : nom hors catalogue runtime (`config_*.ru`) → 400
+  `invalid_settings` ; sélection vide autorisée ; warn-skip au boot conservé.
+- **Source des choix** : catalogue runtime, pas la liste fixe `qwen4`/`muse`.
+
+Contrat visé : étendre `GET/PUT /control/settings` avec `default_engine`
+(nom du catalogue ou `null`/`''` = aucun), persisté par `Config.set_key` vers
+`CITRI_AUTOUP_BACKENDS` ; un `<select>` dans la section Settings de
+ControlsView (pattern `setSetting`/re-read existant), mention « effet au
+prochain démarrage ».
+
+- [ ] R-33: `default_engine` dans `/control/settings` — GET le relit depuis
+  la conf, PUT le valide contre le catalogue et le persiste dans
+  `CITRI_AUTOUP_BACKENDS` (500 `conf_write_failed` si la conf n'est pas
+  inscriptible, comme les flags existants).
+- [ ] R-34: Select « moteur par défaut » dans ControlsView — options = catalogue
+  runtime + « Aucun », persistance non optimiste, aide « prochain démarrage ».
+- [ ] R-35: Tests — PUT persiste + GET relit, refus nom inconnu/caractères
+  interdits, vide accepté ; suite Docker `ruby:3.3` verte.
+
+Details: `.planning/notes/EXPLORE-default-engine-2026-12-26.md`
+(brainstorming + décisions PO). Prêt pour `/gsd-discuss-phase` 7 sur `dev`.
+
+### Phase 8: Switch backend — état `restarting`, journal et polling (Captured — PO 2026-12-26)
+
+PO direction (2026-12-26, après phase 7 — même surfaces `ControlsView` /
+`controls.js` / `router.rb` / `supervisor.rb`) : l’avertissement UX du switch
+n’est pas fiable — l’action semble échouer car il y a un délai entre
+shutdown et up du backend. Diagnostic vérifié par lecture du code :
+
+- `controls.js#action()` ignore le HTTP status, libère `busy` au premier
+  `refresh()` — l’action est « réussie » avant la fin du switch.
+- `Supervisor#restart`/`switch` passent par `restarting`/`starting`, mais le
+  daemon traduit `restarting`→`activating` et `derive.js#engineState` n’a pas
+  de badge `restarting` ni de notion de phase ; `status_reply` n’expose que
+  `active`/`activating`/`inactive`/`failed`.
+- Aucun log temps réel : seul `log_tail` (2048 octets) au moment de l’échec,
+  et l’audit est écrit à la fin de l’action. `terminate` attend jusqu’à
+  90 s (TERM_GRACE 15 s → KILL), `wait_ready` jusqu’à 600 s.
+
+Décisions PO (2026-12-26) :
+
+- **Les trois** : statut `restarting` exposé + polling rapide borné + panneau
+  de progression/journal dans ControlsView.
+- **Journal d’étapes + `log_tail`** : le superviseur enregistre des étapes
+  horodatées (stopping, waiting VRAM, spawning, waiting readiness,
+  ready/failed) exposées via `/control/status` ; `log_tail` affiché à
+  l’échec. Pas de SSE dédié.
+- **Polling rapide borné** : ~1 s tant qu’un backend est en phase
+  transitoire, `busy` maintenu jusqu’à l’état stable ou au timeout serveur,
+  puis retour à 5 s.
+
+- [ ] R-36: État `restarting` exposé — `SupervisorRunner#state_of` traduit
+  `starting`/`restarting`/`failed` sans les effacer ; `/control/status`
+  enrichi de `phase` + `started_at`-based duration par backend ; `engineState`
+  rend `restarting` (warning) et distingue stop→up.
+- [ ] R-37: Journal d’étapes horodaté dans le superviseur (transition
+  d’état : `starting`/`stopping`/`restarting`/`ready`/`failed`, `terminate`
+  start/end) exposé via `/control/status` ; `log_tail` retourné sur échec.
+- [ ] R-38: `controls.js` — `busy` maintenu jusqu’à l’état stable (ou timeout),
+  polling ~1 s en phase transitoire, retour à 5 s ; HTTP non-2xx de l’action
+  traité comme échec (plus d’« ok » prématuré).
+- [ ] R-39: Panneau de progression/log dans ControlsView — phase courante,
+  durée écoulée, dernières étapes horodatées, `log_tail` à l’échec ;
+  verification light/dark + busy/generating.
+
+Details: `.planning/notes/EXPLORE-default-engine-2026-12-26.md` (phase 7) ;
+diagnostic ci-dessus. Prêt pour `/gsd-discuss-phase` 8 après la phase 7.

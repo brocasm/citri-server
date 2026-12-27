@@ -1,6 +1,6 @@
 <script>
   import { Switch } from 'bits-ui';
-  import { ENGINE_STATE_VARIANT, engineState, currentBackend, timeLabel, fmtUptime, EM_DASH } from '#lib/derive.js';
+  import { ENGINE_STATE_VARIANT, engineState, currentBackend, timeLabel, fmtUptime, EM_DASH, enginePhaseLabel, stepLabel, isTransientPhase } from '#lib/derive.js';
 
   let { controls, engine = null } = $props();
   let selected = $state('qwen4');
@@ -18,11 +18,17 @@
   }));
   const variant = $derived(ENGINE_STATE_VARIANT[state] || 'secondary');
   const backendName = $derived(currentBackend({ backends, engine }));
+  const progressBackend = $derived(
+    backends.find((b) => b && isTransientPhase(b.phase)) ||
+    backends.find((b) => b && b.backend === selected) ||
+    backends.find((b) => b && b.backend === backendName) ||
+    null
+  );
+  const journal = $derived(Array.isArray(progressBackend?.journal) ? progressBackend.journal : []);
+  const logTail = $derived(typeof progressBackend?.log_tail === 'string' ? progressBackend.log_tail : '');
   const recent = $derived(data && Array.isArray(data.recent) ? data.recent : []);
   // Daemon error surfaced by the core (failed action or status unavailable).
   const errorText = $derived(controls.error);
-
-  const unitFor = (name) => (name === 'muse' ? 'citri-muse.service' : 'citri-qwen4.service');
 
   // Enablement per §3.6 / E-16: daemon down (daemonDown) → ALL actions disabled;
   // stopped → Start only; running → Stop/Restart/selector;
@@ -85,6 +91,9 @@
   const busyStrictOn = $derived(settings?.busy_strict === true);
   const autoSwitchOn = $derived(settings?.auto_switch === true);
   const settingsEnabled = $derived(!daemonDown);
+  const catalog = $derived(Array.isArray(settings?.catalog) ? settings.catalog : []);
+  const defaultEngine = $derived(settings?.default_engine ?? '');
+  const defaultEngineMissing = $derived(settings?.default_engine && !catalog.includes(settings.default_engine));
 
   $effect(() => {
     controls.loadSettings();
@@ -96,6 +105,12 @@
 
   function onAutoSwitchChange(next) {
     controls.setSetting('auto_switch', next).catch(() => {});
+  }
+
+  function onDefaultEngineChange(event) {
+    const select = event.currentTarget;
+    const value = select.value;
+    controls.setSetting('default_engine', value === '' ? null : value).catch(() => {}).finally(() => { select.value = defaultEngine; });
   }
 </script>
 
@@ -112,22 +127,40 @@
     </div>
   {/if}
 
-  <div class="state-banner" role="status" aria-label="Engine state">
+    <div class="state-banner" role="status" aria-label="Engine state">
     <span class={`badge ${variant} big-badge`}>{state}</span>
     <div class="state-detail num">
-      Backend: <strong>{backendName || EM_DASH}</strong>{backendName ? ` — ${backendName === 'muse' ? 'MuseGlimmer15' : 'Citri Qwen4 35B'}` : ''}
+      Backend: <strong>{backendName || EM_DASH}</strong>
       <small>{lastActionLine}</small>
     </div>
     <div class="controls" style="margin-bottom:0;">
-      <label for="controls-backend-select">Engine unit
+      <label for="controls-backend-select">Engine
         <select id="controls-backend-select" aria-describedby="controls-backend-hint" disabled={!selectEnabled} onchange={onSelect}>
-          <option value="qwen4" selected={selected === 'qwen4'}>qwen4 — Citri Qwen4 35B</option>
-          <option value="muse" selected={selected === 'muse'}>muse — MuseGlimmer15</option>
+          {#each backends as b (b.backend)}
+            <option value={b.backend} selected={selected === b.backend}>{b.backend}</option>
+          {/each}
         </select>
       </label>
     </div>
   </div>
-  <p class="side-line" id="controls-backend-hint">Fixed list — exactly two units. Switching while running stops the current engine, then starts the other (confirm required).</p>
+  <p class="side-line" id="controls-backend-hint">Backends discovered from the server catalog. Switching while running stops the current engine, then starts the selected one (confirm required).</p>
+
+  {#if progressBackend && (journal.length > 0 || logTail !== '')}
+    <section class="progress-panel" aria-label="Switch progress">
+      <p class="progress-title">Switch progress — {progressBackend.backend}</p>
+      <p class="side-line num">Phase: {enginePhaseLabel(progressBackend.phase)} · {fmtUptime(progressBackend.phase_elapsed)}</p>
+      <ol class="progress-steps">
+        {#each journal as e, idx (idx + ':' + e.ts + ':' + e.step)}
+          <li class="num">
+            {timeLabel(e.ts)} {stepLabel(e.step)}{e.detail ? ` — ${e.detail}` : ''}
+          </li>
+        {/each}
+      </ol>
+      {#if progressBackend.phase === 'failed' && logTail !== ''}
+        <pre class="log-tail">{logTail}</pre>
+      {/if}
+    </section>
+  {/if}
 
   {#if errorText}
     <div class="err-banner" role="alert">
@@ -189,21 +222,39 @@
       ><span class="drops-knob"></span></Switch.Root>
       <span id="settings-auto-switch-label" class="text-muted">Auto-switch — load the requested engine on demand</span>
     </div>
+    <div class="controls" style="margin-top:8px; margin-bottom:0;">
+      <label for="settings-default-engine">Default engine
+        <select id="settings-default-engine"
+                aria-describedby="settings-default-engine-hint"
+                disabled={!settingsEnabled}
+                value={defaultEngine}
+                onchange={onDefaultEngineChange}>
+          <option value="">None</option>
+          {#each catalog as name (name)}
+            <option value={name}>{name}</option>
+          {/each}
+          {#if defaultEngineMissing}
+            <option value={settings.default_engine} disabled>{settings.default_engine} (not installed)</option>
+          {/if}
+        </select>
+      </label>
+    </div>
+    <p class="side-line" id="settings-default-engine-hint">Default engine — starts when citri-server next boots; not applied now. Saving replaces any multi-entry autostart list (e.g. from install --autoup). Use Engine + Switch to change the running engine immediately. Engines outside the Engine controls (e.g. mock) start at boot but cannot be started or stopped from here.</p>
     {#if settingsErrorText}
       <p class="side-line" role="alert">{settingsErrorText}</p>
     {/if}
-    <p class="side-line">Hot toggles — applied immediately and persisted to the server conf.</p>
+    <p class="side-line">Toggles apply immediately; the default engine applies at the next citri-server start. All are persisted to the server conf.</p>
   </section>
 
   {#if confirmKind !== null}
     <div class="inline-confirm" role="alertdialog" aria-modal="false" aria-labelledby="controls-confirm-title">
       <p id="controls-confirm-title">
         {#if confirmKind === 'stop'}
-          <strong>Confirm stop</strong> — Stop <strong class="num">{unitFor(selected)}</strong> (backend {selected})? The running engine will be stopped; in-flight requests are cut.
+          <strong>Confirm stop</strong> — Stop <strong class="num">{selected}</strong>? The running engine will be stopped; in-flight requests are cut.
         {:else if confirmKind === 'restart'}
-          <strong>Confirm restart</strong> — Restart <strong class="num">{unitFor(selected)}</strong> (backend {selected})? The engine stops, then starts again on the same backend.
+          <strong>Confirm restart</strong> — Restart <strong class="num">{selected}</strong>? The engine stops, then starts again on the same backend.
         {:else}
-          <strong>Confirm hot-switch</strong> — Hot-switch to <strong class="num">{unitFor(selected)}</strong> (backend {selected})? Stops the current engine, then starts the selected unit. In-flight requests are cut.
+          <strong>Confirm hot-switch</strong> — Hot-switch to <strong class="num">{selected}</strong>? Stops the current engine, then starts the selected backend. In-flight requests are cut.
         {/if}
       </p>
       <div class="btn-row">

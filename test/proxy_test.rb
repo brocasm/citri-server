@@ -262,8 +262,9 @@ class ProxyTest < Minitest::Test
   class FakeSocket
     attr_reader :writes, :closed
 
-    def initialize(reply_line: nil)
+    def initialize(reply_line: nil, misses: 0)
       @reply_line = reply_line
+      @misses = misses
       @writes = []
       @closed = false
     end
@@ -274,6 +275,10 @@ class ProxyTest < Minitest::Test
     end
 
     def wait_readable(_timeout = nil)
+      if @misses.positive?
+        @misses -= 1
+        return false
+      end
       !@reply_line.nil?
     end
 
@@ -305,9 +310,9 @@ class ProxyTest < Minitest::Test
     @token_file = path
   end
 
-  def build_control_proxy(reply_line:, probe_result: true, socket_path: '/run/fake-control.sock')
+  def build_control_proxy(reply_line:, probe_result: true, socket_path: '/run/fake-control.sock', misses: 0)
     write_token
-    socket = FakeSocket.new(reply_line: reply_line)
+    socket = FakeSocket.new(reply_line: reply_line, misses: misses)
     proxy = Proxy.new(publisher_url: 'http://127.0.0.1:8080', build_root: BUILD_ROOT,
                       http_factory: ->(_h, _p) { flunk 'no upstream call expected' },
                       socket_factory: ->(_path) { socket },
@@ -424,6 +429,20 @@ class ProxyTest < Minitest::Test
     proxy, = build_control_proxy(reply_line: JSON.generate('ok' => false, 'code' => 'timeout') + "\n")
     status, _, = proxy.call(control_env_with_body('/control/action', '{"action":"start","backend":"qwen4"}'))
     assert_equal 504, status
+  end
+
+  def test_control_action_default_deadline_covers_daemon_guard
+    require 'citri/dashboard/server'
+    proxy = Proxy.new(publisher_url: 'http://127.0.0.1:8080', build_root: BUILD_ROOT)
+    assert_operator proxy.instance_variable_get(:@action_timeout), :>=,
+                    Citri::Dashboard::Server::ACTION_TIMEOUT
+  end
+
+  def test_control_action_waits_past_empty_read_polls
+    proxy, = build_control_proxy(reply_line: JSON.generate('ok' => true) + "\n", misses: 2)
+    status, _, body = proxy.call(control_env_with_body('/control/action', '{"action":"start","backend":"qwen4"}'))
+    assert_equal 200, status
+    assert_equal true, JSON.parse(read_body(body))['ok']
   end
 
   def test_control_action_maps_invalid_backend_to_400_preserving_code

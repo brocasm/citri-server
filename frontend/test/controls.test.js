@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { engineState, currentBackend, ENGINE_STATE_VARIANT } from '../src/lib/derive.js';
+import { readFileSync } from 'node:fs';
+import { engineState, currentBackend, ENGINE_STATE_VARIANT, isTransient, isTransientPhase } from '../src/lib/derive.js';
 import { createControlsCore } from '../src/lib/controls.js';
 
 // --- engineState derivation table (02-PLAN §3.6) ----------------------------
 
-const backends = (qwen4, muse = { backend: 'muse', unit: 'citri-muse.service', state: 'inactive', active: false }) => [
-  { backend: 'qwen4', unit: 'citri-qwen4.service', state: qwen4, active: qwen4 === 'active' },
+const backends = (qwen4, muse = { backend: 'muse', state: 'inactive', active: false }) => [
+  { backend: 'qwen4', state: qwen4, active: qwen4 === 'active' },
   muse
 ];
 
@@ -43,12 +44,80 @@ test('engineState: inactive units → stopped', () => {
   assert.equal(engineState({ backends: backends('inactive'), publisherReachable: true }), 'stopped');
 });
 
-test('ENGINE_STATE_VARIANT is a frozen whitelist of exactly the five states', () => {
+test('engineState: phase restarting beats activating and busy+start', () => {
+  assert.equal(
+    engineState({ backends: [{ backend: 'qwen4', phase: 'restarting', state: 'activating' }] }),
+    'restarting'
+  );
+  // busy+start outranks restarting (order 3 before 5)
+  assert.equal(
+    engineState({ backends: [{ backend: 'qwen4', phase: 'restarting' }], busy: true, pendingKind: 'start' }),
+    'starting'
+  );
+  // busy+switch outranks restarting (order 4 before 5)
+  assert.equal(
+    engineState({ backends: [{ backend: 'qwen4', phase: 'restarting' }], busy: true, pendingKind: 'switch' }),
+    'stopping'
+  );
+});
+
+test('engineState: phase restarting beats phase stopping', () => {
+  assert.equal(
+    engineState({
+      backends: [
+        { backend: 'qwen4', phase: 'stopping' },
+        { backend: 'muse', phase: 'restarting' }
+      ]
+    }),
+    'restarting'
+  );
+});
+
+test('engineState: phase stopping without busy → stopping', () => {
+  assert.equal(engineState({ backends: [{ backend: 'qwen4', phase: 'stopping' }] }), 'stopping');
+});
+
+test('engineState: phase waiting_ready → starting', () => {
+  assert.equal(engineState({ backends: [{ backend: 'qwen4', phase: 'waiting_ready' }] }), 'starting');
+});
+
+test('engineState: state or phase failed → unknown', () => {
+  assert.equal(engineState({ backends: [{ backend: 'qwen4', state: 'failed' }] }), 'unknown');
+  assert.equal(engineState({ backends: [{ backend: 'qwen4', phase: 'failed' }] }), 'unknown');
+});
+
+test('engineState: ready phase + active + reachable → running', () => {
+  assert.equal(
+    engineState({
+      backends: [{ backend: 'qwen4', phase: 'ready', state: 'active', active: true }],
+      publisherReachable: true
+    }),
+    'running'
+  );
+});
+
+test('isTransient / isTransientPhase spot checks', () => {
+  assert.equal(isTransientPhase('waiting_ready'), true);
+  assert.equal(isTransientPhase('ready'), false);
+  assert.equal(isTransient([{ phase: 'waiting_ready' }]), true);
+  assert.equal(isTransient([{ phase: 'ready', state: 'activating' }]), false);
+  assert.equal(isTransient([]), false);
+  assert.equal(isTransient(null), false);
+});
+
+test('controls.js imports isTransient from ./derive.js and has one requestJson', () => {
+  const src = readFileSync(new URL('../src/lib/controls.js', import.meta.url), 'utf8');
+  assert.match(src, /import\s*\{\s*isTransient\s*\}\s*from\s*['"]\.\/derive\.js['"]/);
+  assert.equal((src.match(/async function requestJson/g) || []).length, 1);
+});
+
+test('ENGINE_STATE_VARIANT is a frozen whitelist of exactly six states', () => {
   assert.deepEqual(
     Object.keys(ENGINE_STATE_VARIANT).sort(),
-    ['running', 'starting', 'stopped', 'stopping', 'unknown'].sort()
+    ['restarting', 'running', 'starting', 'stopped', 'stopping', 'unknown'].sort()
   );
   assert.equal(ENGINE_STATE_VARIANT.running, 'success');
+  assert.equal(ENGINE_STATE_VARIANT.restarting, 'warning');
   assert.equal(ENGINE_STATE_VARIANT.unknown, 'danger');
   assert.throws(() => {
     ENGINE_STATE_VARIANT.running = 'x';
@@ -57,7 +126,7 @@ test('ENGINE_STATE_VARIANT is a frozen whitelist of exactly the five states', ()
 
 // --- currentBackend ----------------------------------------------------------
 
-test('currentBackend: picks the active unit', () => {
+test('currentBackend: picks the active backend', () => {
   assert.equal(currentBackend({ backends: backends('active') }), 'qwen4');
   assert.equal(
     currentBackend({ backends: [{ backend: 'muse', state: 'active', active: true }] }),
@@ -272,7 +341,7 @@ test('loadSettings() before start() does not suppress status polling', async () 
   assert.ok(fetcher.calls.includes('/control/status'), 'status polled even after loadSettings()');
   assert.ok(core.state.data, 'status data populated');
   assert.equal(core.state.daemonDown, false);
-  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false });
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: [] });
 });
 
 test('core loads settings and exposes them via state', async () => {
@@ -292,7 +361,7 @@ test('core loads settings and exposes them via state', async () => {
   });
   core.loadSettings();
   await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: false });
+  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: false, default_engine: null, catalog: [] });
   assert.ok(fetcher.calls.some((c) => c.url === '/control/settings'));
 });
 
@@ -325,7 +394,7 @@ test('setSetting PUTs JSON then re-reads settings', async () => {
   assert.ok(put, 'a PUT to /control/settings was sent');
   assert.equal(put.init.headers['content-type'], 'application/json');
   assert.deepEqual(JSON.parse(put.init.body), { busy_strict: true });
-  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: false });
+  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: false, default_engine: null, catalog: [] });
 });
 
 test('setSetting failure surfaces an error and keeps prior settings', async () => {
@@ -353,7 +422,182 @@ test('setSetting failure surfaces an error and keeps prior settings', async () =
   await core.setSetting('busy_strict', true);
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(core.state.settingsError, 'a settings error is surfaced');
-  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false }, 'prior settings kept');
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: [] }, 'prior settings kept');
+});
+
+test('loadSettings maps default_engine and catalog from the 4-key shape', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url) {
+      fetcher.calls.push(url);
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: true, auto_switch: true, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  assert.deepEqual(core.state.settings, { busy_strict: true, auto_switch: true, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] });
+});
+
+test('loadSettings normalizes absent/empty default_engine to null and non-array catalog to []', async () => {
+  const bodies = [
+    { busy_strict: false, auto_switch: false },
+    { busy_strict: false, auto_switch: false, default_engine: '', catalog: 'qwen4' },
+    { busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 42, null, 'qwen4'] }
+  ];
+  let index = 0;
+  const fetcher = {
+    calls: [],
+    fn(url) {
+      fetcher.calls.push(url);
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bodies[index++]) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: [] });
+  await core.loadSettings();
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: [] });
+  await core.loadSettings();
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] });
+});
+
+test("setSetting('default_engine', null) PUTs exactly {default_engine:null} then re-reads", async () => {
+  let current = { busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] };
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        current = { ...current, ...JSON.parse(init.body) };
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...current }) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...current }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('default_engine', null);
+  await new Promise((r) => setTimeout(r, 0));
+  const put = fetcher.calls.find((c) => c.url === '/control/settings' && c.init?.method === 'PUT');
+  assert.ok(put, 'a PUT to /control/settings was sent');
+  assert.deepEqual(JSON.parse(put.init.body), { default_engine: null });
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: null, catalog: ['muse', 'qwen4'] });
+});
+
+test('setSetting PUT failure with a code surfaces it and keeps prior settings', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        return Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: 'invalid settings', code: 'invalid_settings' }) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('default_engine', 'ghost');
+  assert.equal(core.state.settingsError, 'settings default_engine failed: invalid_settings');
+  assert.deepEqual(core.state.settings, { busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] }, 'prior settings retained');
+});
+
+test('setSetting PUT failure without a code uses the exact fallback', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: 'conf write failed' }) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: false, auto_switch: false, default_engine: null, catalog: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('busy_strict', true);
+  assert.equal(core.state.settingsError, 'settings busy_strict failed');
+});
+
+test('setSetting PUT failure with non-JSON error body falls back and does not throw', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        return Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new Error('not json')) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: false, auto_switch: false, default_engine: 'qwen4', catalog: ['muse', 'qwen4'] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('default_engine', 'muse'); // must not throw
+  assert.equal(core.state.settingsError, 'settings default_engine failed');
+});
+
+test('setSetting PUT failure with a non-string code uses the fallback', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url, init) {
+      fetcher.calls.push({ url, init });
+      if (url === '/control/settings' && init?.method === 'PUT') {
+        return Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: 'invalid settings', code: 400 }) });
+      }
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ busy_strict: false, auto_switch: false, default_engine: null, catalog: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  await core.setSetting('default_engine', 'ghost');
+  assert.equal(core.state.settingsError, 'settings default_engine failed');
+});
+
+test('loadSettings failure still yields settings unavailable without daemonDown', async () => {
+  const fetcher = {
+    calls: [],
+    fn(url) {
+      fetcher.calls.push(url);
+      if (url === '/control/settings') {
+        return Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({ error: 'down' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = createControlsCore({ fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  await core.loadSettings();
+  assert.equal(core.state.settingsError, 'settings unavailable');
+  assert.equal(core.state.daemonDown, false);
+  assert.equal(core.state.settings, null);
 });
 
 // --- update() (info-update-release Task C) ----------------------------------
@@ -437,4 +681,271 @@ test('update() while busy is skipped: no second POST', async () => {
   await Promise.all([p1, p2]);
   const posts = fetcher.calls.filter((c) => c.url === '/control/action');
   assert.equal(posts.length, 1, 'exactly one POST');
+});
+
+// --- 08-04: fast cadence, busy held to stable, action error codes -----------
+// Sequenced status fetcher: returns statusBodies in order (repeating the last),
+// /control/action answers actionResponse (or rejects when actionReject).
+function seqFetcher({ statusBodies, actionResponse = { ok: true, status: 200, json: () => Promise.resolve({ ok: true }) }, actionReject = false } = {}) {
+  const calls = [];
+  let index = 0;
+  return {
+    calls,
+    fn(url, init) {
+      calls.push({ url, init });
+      if (url === '/control/action') {
+        if (actionReject) return Promise.reject(new Error('socket hang up'));
+        return Promise.resolve(actionResponse);
+      }
+      const body = statusBodies[Math.min(index++, statusBodies.length - 1)];
+      if (body instanceof Error) return Promise.reject(body);
+      if (body && body.ok === false) return Promise.resolve({ ok: false, status: body.status || 500, json: () => Promise.resolve({}) });
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+    }
+  };
+}
+
+function makeCore(fetcher, clock) {
+  return createControlsCore({
+    fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  });
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test('cadence: stable status polls at 5000 ms', async () => {
+  const fetcher = seqFetcher({ statusBodies: [{ backends: [] }] });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  assert.equal(fetcher.calls.length, 1);
+  clock.advance(1000);
+  await tick();
+  assert.equal(fetcher.calls.length, 1, 'no poll at 1000 ms when stable');
+  clock.advance(4000);
+  await tick();
+  assert.equal(fetcher.calls.length, 2, 'poll at 5000 ms');
+  core.stop();
+});
+
+test('cadence: transient phase polls at 1000 ms', async () => {
+  const fetcher = seqFetcher({ statusBodies: [{ backends: [{ backend: 'qwen4', phase: 'waiting_ready' }] }] });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  assert.equal(fetcher.calls.length, 1);
+  clock.advance(1000);
+  await tick();
+  assert.equal(fetcher.calls.length, 2, 'poll at 1000 ms when transient');
+  core.stop();
+});
+
+test('cadence: busy polls at 1000 ms', async () => {
+  let releaseAction;
+  const gate = new Promise((r) => { releaseAction = r; });
+  const fetcher = {
+    calls: [],
+    fn(url) {
+      fetcher.calls.push({ url });
+      if (url === '/control/action') return gate.then(() => ({ ok: true, json: () => Promise.resolve({ ok: true }) }));
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ backends: [{ phase: 'ready' }] }) });
+    }
+  };
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  const p = core.action('switch', 'qwen4'); // busy while POST hangs
+  await tick(); // immediate refresh done; next timer armed at 1000 (busy)
+  const before = fetcher.calls.length;
+  clock.advance(1000);
+  await tick();
+  assert.ok(fetcher.calls.length > before, 'busy poll fires at 1000 ms');
+  releaseAction();
+  await p;
+  await tick();
+  core.stop();
+});
+
+test('cadence: transient→stable re-arms the pending timer at 5000 ms', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [{ backends: [{ phase: 'waiting_ready' }] }, { backends: [{ phase: 'ready' }] }]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick(); // transient → next poll at 1000
+  clock.advance(1000); // poll → stable
+  await tick();
+  const before = fetcher.calls.length;
+  clock.advance(1000);
+  await tick();
+  assert.equal(fetcher.calls.length, before, 'no poll 1000 ms after stable');
+  clock.advance(4000);
+  await tick();
+  assert.equal(fetcher.calls.length, before + 1, 'poll 5000 ms after stable');
+  core.stop();
+});
+
+test('busy held after POST 2xx while confirmation shows waiting_ready; released on stable poll', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [
+      { backends: [{ phase: 'ready' }] }, // start poll
+      { backends: [{ phase: 'ready' }] }, // action immediate refresh
+      { backends: [{ phase: 'waiting_ready' }] }, // confirmation refresh
+      { backends: [{ phase: 'ready' }] } // next 1 s poll
+    ]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  const p = core.action('switch', 'qwen4');
+  await p;
+  await tick();
+  assert.equal(core.state.busy, true, 'busy held while transient');
+  assert.equal(core.state.pendingKind, 'switch');
+  clock.advance(1000); // 1 s poll → stable
+  await tick();
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.pendingKind, null);
+  core.stop();
+});
+
+test('busy released right after POST 2xx with stable confirmation', async () => {
+  const fetcher = seqFetcher({ statusBodies: [{ backends: [{ phase: 'ready' }] }] });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.action('switch', 'qwen4');
+  await tick();
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.pendingKind, null);
+  core.stop();
+});
+
+test('POST 504 with code → busy released and error survives confirmation refresh', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [{ backends: [{ phase: 'ready' }] }],
+    actionResponse: { ok: false, status: 504, json: () => Promise.resolve({ code: 'timeout' }) }
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.action('switch', 'qwen4');
+  await tick();
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.error, 'action switch failed: timeout');
+  core.stop();
+});
+
+test('status refresh failing (daemonDown) while busy releases busy', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [{ backends: [{ phase: 'ready' }] }, new Error('down'), new Error('down')]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  const p = core.action('switch', 'qwen4');
+  await p;
+  await tick();
+  assert.equal(core.state.daemonDown, true);
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.pendingKind, null);
+  core.stop();
+});
+
+test('error codes: 502 engine_exited and 504 stop timeout', async () => {
+  const mk = (actionResponse) => {
+    const fetcher = seqFetcher({ statusBodies: [{ backends: [{ phase: 'ready' }] }], actionResponse });
+    const clock = fakeClock();
+    return { fetcher, clock, core: makeCore(fetcher, clock) };
+  };
+  {
+    const { core } = mk({ ok: false, status: 502, json: () => Promise.resolve({ code: 'engine_exited' }) });
+    await core.action('switch', 'qwen4');
+    assert.equal(core.state.error, 'action switch failed: engine_exited');
+    assert.equal(core.state.busy, false);
+  }
+  {
+    const { core } = mk({ ok: false, status: 504, json: () => Promise.resolve({ code: 'timeout' }) });
+    await core.action('stop', 'qwen4');
+    assert.equal(core.state.error, 'action stop failed: timeout');
+  }
+});
+
+test('error codes: non-2xx without code, non-JSON body, network rejection', async () => {
+  const mk = (opts) => {
+    const fetcher = seqFetcher({ statusBodies: [{ backends: [{ phase: 'ready' }] }], ...opts });
+    const clock = fakeClock();
+    return makeCore(fetcher, clock);
+  };
+  {
+    const core = mk({ actionResponse: { ok: false, status: 500, json: () => Promise.resolve({ error: 'boom' }) } });
+    await core.action('stop', 'qwen4');
+    assert.equal(core.state.error, 'action stop failed');
+  }
+  {
+    const core = mk({ actionResponse: { ok: false, status: 500, json: () => Promise.reject(new Error('not json')) } });
+    await core.action('stop', 'qwen4');
+    assert.equal(core.state.error, 'action stop failed');
+  }
+  {
+    const core = mk({ actionReject: true });
+    await core.action('stop', 'qwen4');
+    assert.equal(core.state.error, 'action stop failed');
+    assert.equal(core.state.busy, false);
+  }
+});
+
+test('action while busy ignored: one POST even while busy held', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [
+      { backends: [{ phase: 'ready' }] },
+      { backends: [{ phase: 'ready' }] },
+      { backends: [{ phase: 'waiting_ready' }] }
+    ]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.action('switch', 'qwen4'); // busy held (transient confirmation)
+  assert.equal(core.state.busy, true);
+  await core.action('stop', 'qwen4'); // ignored
+  assert.equal(fetcher.calls.filter((c) => c.url === '/control/action').length, 1);
+  assert.equal(core.state.pendingKind, 'switch');
+  core.stop();
+});
+
+test('no zombie timer after stop(): pending count stays 0 after advance', async () => {
+  const fetcher = seqFetcher({ statusBodies: [{ backends: [{ phase: 'waiting_ready' }] }] });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  core.stop();
+  assert.equal(clock.pending, 0);
+  const before = fetcher.calls.length;
+  clock.advance(60000);
+  await tick();
+  assert.equal(fetcher.calls.length, before);
+});
+
+test('refresh returns a Promise and current controller arms only one timer', async () => {
+  const fetcher = seqFetcher({ statusBodies: [{ backends: [] }] });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  const r = core.refresh();
+  assert.ok(r instanceof Promise);
+  await r;
+  assert.equal(clock.pending, 1, 'exactly one pending poll timer');
+  core.stop();
 });
