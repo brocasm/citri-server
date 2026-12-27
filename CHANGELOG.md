@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   KILL to unreaped engine pids at the deadline, and fails `vram_busy` instead
   of spawning into a full GPU. All spawned engine pids are tracked so TERM/KILL
   escalation reaches leaked rackup children.
+- `/control/action` HTTP proxy read deadline raised from 30 s to 300 s
+  (matching `Server::ACTION_TIMEOUT`): a switch stops the active engine, waits
+  for VRAM to free, then boots the target, so the proxy previously reported
+  `timeout` while the daemon completed the switch in the background.
 
 ### Added
 - Switch progress: fine supervisor phases (`stopping`/`waiting_ready`/`restarting`), `/control/status` step journal + `log_tail` on failure, 1 s/5 s adaptive polling with `busy` held until stable, and the Engine control progress panel.
