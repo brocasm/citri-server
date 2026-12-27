@@ -32,25 +32,70 @@ export const TRANSPORT_LABELS = Object.freeze({
 // Whitelist maps only — never dynamic class names from daemon strings.
 export const ENGINE_STATE_VARIANT = Object.freeze({
   running: 'success', stopped: 'secondary', starting: 'warning',
-  stopping: 'warning', unknown: 'danger'
+  stopping: 'warning', restarting: 'warning', unknown: 'danger'
 });
 
-// Rules in plan order (§3.6): daemon down → unknown (no status data — the
-// daemon always answers with both backends when it is up); any failed unit →
-// unknown; busy+start → starting; busy+(stop|switch) → stopping; activating
-// → starting; active && publisherReachable → running; active &&
-// !publisherReachable → starting; else stopped.
+// Supervisor fine phases — distinct from PHASE_LABELS/phaseLabel above, which
+// are the live-panel prefill|thinking|writing|tool_call vocabulary.
+export const ENGINE_PHASE_LABELS = Object.freeze({
+  stopped: 'Stopped', stopping: 'Stopping', starting: 'Starting',
+  waiting_ready: 'Waiting for readiness', restarting: 'Restarting',
+  ready: 'Ready', failed: 'Failed'
+});
+
+export const ENGINE_STEP_LABELS = Object.freeze({
+  stopping: 'Stopping', terminating: 'Terminating', exited: 'Exited',
+  restarting: 'Restarting', starting: 'Starting', spawning: 'Spawning',
+  waiting_ready: 'Waiting for readiness', ready: 'Ready',
+  stopped: 'Stopped', failed: 'Failed'
+});
+
+const whitelistLabel = (map, key) =>
+  typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : EM_DASH;
+
+export function enginePhaseLabel(phase) {
+  return whitelistLabel(ENGINE_PHASE_LABELS, phase);
+}
+
+export function stepLabel(step) {
+  return whitelistLabel(ENGINE_STEP_LABELS, step);
+}
+
+export const TRANSIENT_PHASES = Object.freeze(['stopping', 'starting', 'waiting_ready', 'restarting']);
+
+export function isTransientPhase(phase) {
+  return TRANSIENT_PHASES.includes(phase);
+}
+
+export function isTransient(backends) {
+  if (!Array.isArray(backends)) return false;
+  return backends.some((b) => {
+    if (!b) return false;
+    // phase wins when a non-empty string; daemon 'activating' alone is not transient.
+    const value = typeof b.phase === 'string' && b.phase.length > 0 ? b.phase : b.state;
+    return isTransientPhase(value);
+  });
+}
+
+// Precedence Q8.4 (exact order): no entries → unknown; any failed (state or
+// phase) → unknown; busy+start → starting; busy+(stop|switch) → stopping;
+// any phase restarting → restarting; any phase stopping → stopping; any phase
+// starting/waiting_ready or state activating → starting; active &&
+// publisherReachable → running; active → starting; else stopped.
 export function engineState({ backends = [], busy = false, pendingKind = null, publisherReachable = false } = {}) {
   const list = Array.isArray(backends) ? backends : [];
   if (list.length === 0) return 'unknown'; // daemon down / no status data
-  if (list.some((b) => b && b.state === 'failed')) return 'unknown';
+  if (list.some((b) => b && (b.state === 'failed' || b.phase === 'failed'))) return 'unknown';
   if (busy && pendingKind === 'start') return 'starting';
   if (busy && (pendingKind === 'stop' || pendingKind === 'switch')) return 'stopping';
+  if (list.some((b) => b && b.phase === 'restarting')) return 'restarting';
+  if (list.some((b) => b && b.phase === 'stopping')) return 'stopping';
+  if (list.some((b) => b && (b.phase === 'starting' || b.phase === 'waiting_ready' || b.state === 'activating'))) {
+    return 'starting';
+  }
   const active = list.find((b) => b && (b.active === true || b.state === 'active'));
-  if (active && active.state === 'activating') return 'starting';
   if (active && publisherReachable) return 'running';
   if (active) return 'starting'; // active but the engine is not reachable yet
-  if (list.some((b) => b && b.state === 'activating')) return 'starting';
   return 'stopped';
 }
 
