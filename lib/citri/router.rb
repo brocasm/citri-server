@@ -287,7 +287,7 @@ module Citri
         end : []
         log_tail = nil
         if phase == 'failed' && info[:log_tail].is_a?(String)
-          tail = info[:log_tail].bytesize > LOG_TAIL_MAX ? info[:log_tail].byteslice(-LOG_TAIL_MAX..) : info[:log_tail]
+          tail = info[:log_tail].bytesize > LOG_TAIL_MAX ? info[:log_tail].byteslice(-LOG_TAIL_MAX..).scrub : info[:log_tail]
           log_tail = tail.empty? ? nil : tail
         end
         {

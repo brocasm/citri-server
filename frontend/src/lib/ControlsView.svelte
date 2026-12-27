@@ -151,7 +151,7 @@
       <p class="progress-title">Switch progress — {progressBackend.backend}</p>
       <p class="side-line num">Phase: {enginePhaseLabel(progressBackend.phase)} · {fmtUptime(progressBackend.phase_elapsed)}</p>
       <ol class="progress-steps">
-        {#each journal as e (e.ts + e.step)}
+        {#each journal as e, idx (idx + ':' + e.ts + ':' + e.step)}
           <li class="num">
             {timeLabel(e.ts)} {stepLabel(e.step)}{e.detail ? ` — ${e.detail}` : ''}
           </li>

@@ -369,10 +369,12 @@ module Citri
           BACKOFF[entry[:attempts] - 1] || BACKOFF.last
         end
         @sleep.call(backoff)
-        entry = @engines[backend]
-        return unless entry && entry[:state] == 'restarting'
+        @mutex.synchronize do
+          entry = @engines[backend]
+          return unless entry && entry[:state] == 'restarting'
 
-        @mutex.synchronize { transition(entry, 'starting', step: 'starting') }
+          transition(entry, 'starting', step: 'starting')
+        end
         spawn_with_retry(backend, 600)
       end
 

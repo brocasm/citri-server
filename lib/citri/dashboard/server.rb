@@ -932,8 +932,8 @@ module Citri
             watcher = Thread.new do
               loop do
                 begin
-                  pid = @supervisor.status(backend)[:pid]
-                  pid_box[0] = pid if pid
+                  entry = @supervisor.status(backend)
+                  pid_box[0] = entry[:pid] if entry && entry[:pid]
                 rescue StandardError
                   break
                 end
