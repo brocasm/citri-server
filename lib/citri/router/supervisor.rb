@@ -225,8 +225,8 @@ module Citri
       end
 
       # Journal-only note; no state change. Caller holds @mutex.
-      def note(entry, step, detail: nil, ts: nil)
-        append_journal(entry, ts || @clock.call, step, detail)
+      def note(entry, step, detail: nil)
+        append_journal(entry, @clock.call, step, detail)
       end
 
       def reset_journal(entry)

@@ -191,10 +191,6 @@ export function createControlsCore(options = {}) {
   }
 
 
-  // HF14: read the settings flags (best-effort: a failure leaves settings
-  // null and is surfaced through settingsError, never daemonDown). Also
-  // marks the core as running so late replies are not discarded — the
-  // component may call it before start().
   // Fetch JSON, throwing an Error carrying `.code` (null when the error
   // body is not an object with a string code) on non-2xx. Used by
   // setSetting only; loadSettings keeps its own fetch/error flow.
@@ -215,6 +211,10 @@ export function createControlsCore(options = {}) {
     return response.json();
   }
 
+  // HF14: read the settings flags (best-effort: a failure leaves settings
+  // null and is surfaced through settingsError, never daemonDown). Also
+  // marks the core as running so late replies are not discarded — the
+  // component may call it before start().
   function loadSettings() {
     stopped = false;
     return Promise.resolve()
