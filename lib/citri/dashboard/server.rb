@@ -832,10 +832,25 @@ module Citri
           FileUtils.mkdir_p(dir)
           File.open(File.join(dir, "engine-#{backend}.log"), 'a')
         }
+        # PO 2026-12-27 VRAM gate: sum AMD sysfs per-card used VRAM (bytes);
+        # nil when unavailable (non-AMD GPU / sysfs missing) disables the gate.
+        vram_probe = lambda do
+          paths = Dir.glob('/sys/class/drm/card*/device/mem_info_vram_used')
+          return nil if paths.empty?
+
+          paths.sum { |p| Integer(File.read(p)) }
+        rescue StandardError
+          nil
+        end
+        vram_wait = conf['CITRI_VRAM_WAIT'].to_s
+        vram_max_mb = conf['CITRI_VRAM_MAX_USED_MB'].to_s
         Router::Supervisor.new(
           catalog: Router::Catalog.discover(Config.config_dir(conf)),
           spawn: spawn, kill: kill, reap: reap, log_io: log_io,
-          sleep: ->(s) { sleep(s) }, clock: -> { Time.now.to_i }
+          sleep: ->(s) { sleep(s) }, clock: -> { Time.now.to_i },
+          vram_probe: vram_probe,
+          vram_wait: vram_wait.empty? ? 120 : vram_wait.to_i,
+          vram_max: (vram_max_mb.empty? ? 2048 : vram_max_mb.to_i) * 1024 * 1024
         )
       end
 
@@ -1269,8 +1284,9 @@ module Citri
           # CITRI_API_KEY is the one inline credential (P5-D7/R-21).
         HEADER
         # 13 keys in generated-file order: the 7 required, then the 6 optional
-        # (W3-T1 order matters — Config::KEYS + Config::OPTIONAL).
-        (Config::KEYS + Config::OPTIONAL).each { |key| conf_text << "#{key}='#{conf_values.fetch(key)}'\n" }
+        # (W3-T1 order matters). VRAM keys are OPTIONAL-only: hand-edited confs
+        # may set them, the generated template keeps its 13 keys and defaults.
+        conf_values.each_key { |key| conf_text << "#{key}='#{conf_values.fetch(key)}'\n" }
         FileUtils.mkdir_p(File.dirname(conf_path))
         File.write(conf_path, conf_text)
         File.chmod(0o644, conf_path)

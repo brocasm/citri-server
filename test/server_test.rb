@@ -1193,6 +1193,23 @@ class ServerServeMonolithTest < Minitest::Test
     assert_equal "engine log line\n", File.read(File.join(@dir, 'logs', 'engine-qwen4.log'))
   end
 
+  # PO 2026-12-27: production wiring passes a VRAM probe and threshold from
+  # conf (or 2048 MB / 120 s defaults); generated conf keeps 13 keys.
+  def test_production_supervisor_wires_vram_gate
+    defaults = Citri::Dashboard::Server.production_supervisor('CITRI_DIR' => @dir)
+    assert_equal 2048 * 1024 * 1024, defaults.instance_variable_get(:@vram_max)
+    assert_equal 120, defaults.instance_variable_get(:@vram_wait)
+    probe = defaults.instance_variable_get(:@vram_probe)
+    used = probe.call
+    assert(used.nil? || used.is_a?(Integer), 'probe returns bytes or nil when sysfs is absent')
+
+    sup = Citri::Dashboard::Server.production_supervisor(
+      'CITRI_DIR' => @dir, 'CITRI_VRAM_MAX_USED_MB' => '4096', 'CITRI_VRAM_WAIT' => '45'
+    )
+    assert_equal 4096 * 1024 * 1024, sup.instance_variable_get(:@vram_max)
+    assert_equal 45, sup.instance_variable_get(:@vram_wait)
+  end
+
   # P5 hotfix 5 regression: the rackup binstub belongs to the `rackup` gem,
   # not `rack`. Gem.bin_path('rack', 'rackup') raises GemNotFoundException,
   # the old rescue fell back to a bare 'rackup' (relative, not on systemd's
