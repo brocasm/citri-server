@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+- Oracomputing Muse-Glimmer-1.5-30B-Ora (3.1bpw) backend: `examples/config_ora.ru`
+  resolves the model, DFlash-2 drafter and INT4 vision projector through
+  `Citri::HFCache` (download + resume on first start); discoverable as backend
+  `ora` / `Muse-Glimmer-1.5-30B-Ora-3.1bpw`.
+
 ### Fixed
 - `install` creates the audit log's parent directory (default
   `/var/lib/citri-server`) and hands it to the install user — the daemon
