@@ -25,8 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/var/lib/citri-server`) and hands it to the install user — the daemon
   previously hit ENOENT on every audit write and lost history.
 - `install` preserves `CITRI_API_KEY` from a legacy conf (pre-rename
-  `CITRI_CONTROL_*` keys) the new parser rejects, instead of silently
-  generating a fresh key and rotating the live credential.
+   `CITRI_CONTROL_*` keys) the new parser rejects, instead of silently
+   generating a fresh key and rotating the live credential.
+- Supervisor reaper polls the non-blocking `reap` probe (WNOHANG in production)
+  instead of treating one `false` as child death — a live, still-loading engine
+  was wrongly marked `engine_exited` ~0.5 s after spawn.
+- Switch/start now gates on VRAM before spawning: polls AMD sysfs
+  `mem_info_vram_used` up to `CITRI_VRAM_WAIT` (120 s) for used VRAM at or
+  below `CITRI_VRAM_MAX_USED_MB` (2048 MB, hand-edited conf only), re-sends
+  KILL to unreaped engine pids at the deadline, and fails `vram_busy` instead
+  of spawning into a full GPU. All spawned engine pids are tracked so TERM/KILL
+  escalation reaches leaked rackup children.
 
 ### Added
 - Switch progress: fine supervisor phases (`stopping`/`waiting_ready`/`restarting`), `/control/status` step journal + `log_tail` on failure, 1 s/5 s adaptive polling with `busy` held until stable, and the Engine control progress panel.
