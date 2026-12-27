@@ -227,7 +227,8 @@ module Citri
           line = +''
           while !line.end_with?("\n")
             remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            break unless remaining > 0 && conn.wait_readable([remaining, 0.05].min)
+            break unless remaining > 0
+            next unless conn.wait_readable([remaining, 0.05].min)
 
             chunk = conn.readpartial(4096)
             raise DaemonUnavailable, 'daemon closed without a full reply' if chunk.nil?
