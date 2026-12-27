@@ -923,7 +923,29 @@ module Citri
         def reset_failed(_unit); end
 
         def call_guarded(method, *args, pid_box: nil)
-          public_send(method, *args)
+          watcher = nil
+          if pid_box && method == :apply
+            backend = backend_of(args[1])
+            # ponytail: 50 ms poll of the supervisor entry — the pid is only
+            # read by the daemon on the 300 s guard timeout; a supervisor
+            # pid-observer callback is the upgrade if the poll ever matters.
+            watcher = Thread.new do
+              loop do
+                begin
+                  pid = @supervisor.status(backend)[:pid]
+                  pid_box[0] = pid if pid
+                rescue StandardError
+                  break
+                end
+                sleep 0.05
+              end
+            end
+          end
+          begin
+            public_send(method, *args)
+          ensure
+            watcher&.kill
+          end
         end
 
         private
@@ -933,7 +955,7 @@ module Citri
 
           case entry[:state]
           when 'ready' then 'active'
-          when 'starting', 'restarting' then 'activating'
+          when 'starting', 'waiting_ready', 'restarting' then 'activating'
           when 'failed' then 'failed'
           else 'inactive'
           end

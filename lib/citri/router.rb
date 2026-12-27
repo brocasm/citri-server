@@ -230,19 +230,28 @@ module Citri
           default_engine: @default_engine, catalog: @catalog.keys.map(&:to_s).sort }
       end
 
+      # Supervisor fine-phase vocabulary (08-01): only these `:state` values
+      # surface as `phase`; anything else (or a missing one) is `phase: nil`.
+      SUPERVISOR_PHASES = %w[stopped stopping starting waiting_ready restarting ready failed].freeze
+      # Supervisor-only entries bound their `log_tail` to the supervisor's own
+      # LOG_TAIL_BYTES (already ≤ 2048 upstream; re-truncated here as a guard).
+      LOG_TAIL_MAX = 2048
+
       # HF15: /control/status carries per-backend ip/port/requests/uptime.
       # Data path (b): the router already holds @supervisor (same process as
       # the daemon in production — serve wires both), so the payload is
       # enriched here instead of adding a SupervisorRunner.detail layer plus
       # a daemon merge. The control handler's own `backends` (allowlist order,
-      # state) is kept; the supervisor table only adds what it knows. Unknown
-      # backends or a supervisor without a table leave the payload untouched.
+      # state) is kept; the supervisor table only adds what it knows.
+      # Supervisor-only backends (e.g. `mock`) are appended, sorted by name.
+      # A supervisor without a table leaves the payload untouched.
       def enrich_status(reply)
         table = supervisor_table
         return reply unless reply.is_a?(Hash) && table
         entries = reply['backends'] || reply[:backends]
         return reply unless entries.is_a?(Array)
 
+        now = Time.now.to_i
         merged = entries.map do |entry|
           next entry unless entry.is_a?(Hash)
 
@@ -250,17 +259,58 @@ module Citri
           info = table[name]
           next entry unless info
 
-          entry.merge(
-            'ip' => '127.0.0.1', # engine_argv binds webrick to 127.0.0.1 (P5-D5)
-            'port' => info[:port],
-            'requests' => info[:requests],
-            'uptime' => info[:started_at] ? (Time.now.to_i - info[:started_at]) : nil
-          )
+          entry.merge(supervisor_fields(info, now))
+        end
+        known = entries.select { |e| e.is_a?(Hash) }.map { |e| e['backend'] || e[:backend] }
+        merged += (table.keys - known).sort.map do |name|
+          info = table[name]
+          { 'backend' => name, 'unit' => nil, 'state' => derived_state(info[:state]),
+            'active' => info[:state] == 'ready' }.merge(supervisor_fields(info, now))
         end
         if reply.key?('backends')
           reply.merge('backends' => merged)
         else
           reply.merge(backends: merged)
+        end
+      end
+
+      # Phase-8 fields from a supervisor entry: ip/port/requests/uptime
+      # (HF15, unchanged semantics) plus the fine `phase`, `phase_since`,
+      # `phase_elapsed` (one shared `now`), `journal` (symbol->string keys,
+      # passed through) and `log_tail` (failed only, bounded). All five new
+      # keys are present on every enriched entry.
+      def supervisor_fields(info, now)
+        phase = SUPERVISOR_PHASES.include?(info[:state]) ? info[:state] : nil
+        phase_since = info[:phase_since].is_a?(Numeric) ? info[:phase_since] : nil
+        journal = info[:journal].is_a?(Array) ? info[:journal].map do |item|
+          item.is_a?(Hash) ? item.transform_keys { |k| k.to_s } : item
+        end : []
+        log_tail = nil
+        if phase == 'failed' && info[:log_tail].is_a?(String)
+          tail = info[:log_tail].bytesize > LOG_TAIL_MAX ? info[:log_tail].byteslice(-LOG_TAIL_MAX..) : info[:log_tail]
+          log_tail = tail.empty? ? nil : tail
+        end
+        {
+          'ip' => '127.0.0.1', # engine_argv binds webrick to 127.0.0.1 (P5-D5)
+          'port' => info[:port],
+          'requests' => info[:requests],
+          'uptime' => info[:started_at] ? (now - info[:started_at]) : nil,
+          'phase' => phase,
+          'phase_since' => phase_since,
+          'phase_elapsed' => phase_since.nil? ? nil : [now - phase_since, 0].max,
+          'journal' => journal,
+          'log_tail' => log_tail
+        }
+      end
+
+      # Supervisor state -> daemon vocabulary, identical to
+      # SupervisorRunner#state_of (active|activating|inactive|failed).
+      def derived_state(state)
+        case state
+        when 'ready' then 'active'
+        when 'starting', 'waiting_ready', 'restarting' then 'activating'
+        when 'failed' then 'failed'
+        else 'inactive'
         end
       end
 

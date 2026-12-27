@@ -426,8 +426,9 @@ class RouterTest < Minitest::Test
       _status, _headers, body = server.call(env_for('/control/status'))
       qwen4 = JSON.parse(read_body(body))['backends'].find { |b| b['backend'] == 'qwen4' }
       assert_equal expected, qwen4['log_tail'], "info=#{info.inspect}"
-      assert_includes %w[phase phase_since phase_elapsed journal log_tail], qwen4.keys, 'all five keys present'
-      assert_equal %w[phase phase_since phase_elapsed journal log_tail].sort, qwen4.keys.grep(%w[phase phase_since phase_elapsed journal log_tail]).sort
+      assert_equal %w[phase phase_since phase_elapsed journal log_tail].sort,
+                   qwen4.keys.select { |k| %w[phase phase_since phase_elapsed journal log_tail].include?(k) }.sort,
+                   'all five keys present'
     end
   end
 
