@@ -25,7 +25,10 @@ engine = Citri::Launcher.load_engine('MuseGlimmer15/RX7900XTX').new(
                               'dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf'),
   mmproj: Citri::HFCache.fetch('meta-models/Muse-Glimmer-1.5-30B-GGUF',
                                'mmproj-Muse-Glimmer-1.5-30B-INT4.gguf'),
-  context_size: 262_144, reasoning: 'high', cache_size: 6144
+  # The 3.1bpw Ora GGUF has varying scales within 256-weight blocks, so the
+  # fast Q4_K recode is impossible; recode: false runs the main model natively
+  # (the Q4_K drafter stays recodable).
+  context_size: 262_144, reasoning: 'high', cache_size: 6144, recode: false
 )
 warn "REAL_ENGINE_READY model=#{engine.model_id} ctx=#{engine.context_size}"
 use Citri::Dashboard::Publisher, engine,

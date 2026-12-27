@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Oracomputing Muse-Glimmer-1.5-30B-Ora (3.1bpw) backend: `examples/config_ora.ru`
   resolves the model, DFlash-2 drafter and INT4 vision projector through
   `Citri::HFCache` (download + resume on first start); discoverable as backend
-  `ora` / `Muse-Glimmer-1.5-30B-Ora-3.1bpw`.
+  `ora` / `Muse-Glimmer-1.5-30B-Ora-3.1bpw` (`recode: false`: the 3.1bpw
+  scales vary within 256 weights, so the fast Q4_K recode raises RecodeError).
 
 ### Changed
 - Control daemon plan now follows the discovered catalog (boot-time
