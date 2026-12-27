@@ -240,11 +240,13 @@ test('08-05: app.css gains only .progress-panel and .log-tail, no new tokens', (
   assert.match(tail[1], /overflow: auto/);
   assert.match(tail[1], /max-height: 12rem/);
   // No new palette token: the token block is exactly the known theme names.
-  const tokenNames = [...appCss.matchAll(/^\s*(--[a-z-]+):/gm)].map((m) => m[1]);
+  const tokenNames = [...appCss.matchAll(/(--[a-z-]+)\s*:/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(tokenNames)].sort(), [
     '--badge-danger-text', '--badge-info-text', '--badge-secondary-text',
     '--badge-success-text', '--badge-warning-text', '--bg', '--border',
-    '--card', '--danger', '--fg', '--grid', '--info', '--juice', '--muted',
-    '--success', '--warning'
+    '--card', '--color-bg', '--color-border', '--color-card', '--color-danger',
+    '--color-fg', '--color-info', '--color-juice', '--color-muted',
+    '--color-success', '--color-warning', '--danger', '--fg', '--grid',
+    '--info', '--juice', '--muted', '--success', '--warning'
   ]);
 });

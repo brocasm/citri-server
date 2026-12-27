@@ -1,6 +1,6 @@
 <script>
   import { Switch } from 'bits-ui';
-  import { ENGINE_STATE_VARIANT, engineState, currentBackend, timeLabel, fmtUptime, EM_DASH } from '#lib/derive.js';
+  import { ENGINE_STATE_VARIANT, engineState, currentBackend, timeLabel, fmtUptime, EM_DASH, enginePhaseLabel, stepLabel, isTransientPhase } from '#lib/derive.js';
 
   let { controls, engine = null } = $props();
   let selected = $state('qwen4');
@@ -18,6 +18,14 @@
   }));
   const variant = $derived(ENGINE_STATE_VARIANT[state] || 'secondary');
   const backendName = $derived(currentBackend({ backends, engine }));
+  const progressBackend = $derived(
+    backends.find((b) => b && isTransientPhase(b.phase)) ||
+    backends.find((b) => b && b.backend === selected) ||
+    backends.find((b) => b && b.backend === backendName) ||
+    null
+  );
+  const journal = $derived(Array.isArray(progressBackend?.journal) ? progressBackend.journal : []);
+  const logTail = $derived(typeof progressBackend?.log_tail === 'string' ? progressBackend.log_tail : '');
   const recent = $derived(data && Array.isArray(data.recent) ? data.recent : []);
   // Daemon error surfaced by the core (failed action or status unavailable).
   const errorText = $derived(controls.error);
@@ -137,6 +145,23 @@
     </div>
   </div>
   <p class="side-line" id="controls-backend-hint">Fixed list — exactly two units. Switching while running stops the current engine, then starts the other (confirm required).</p>
+
+  {#if progressBackend && (journal.length > 0 || logTail !== '')}
+    <section class="progress-panel" aria-label="Switch progress">
+      <p class="progress-title">Switch progress — {progressBackend.backend}</p>
+      <p class="side-line num">Phase: {enginePhaseLabel(progressBackend.phase)} · {fmtUptime(progressBackend.phase_elapsed)}</p>
+      <ol class="progress-steps">
+        {#each journal as e (e.ts + e.step)}
+          <li class="num">
+            {timeLabel(e.ts)} {stepLabel(e.step)}{e.detail ? ` — ${e.detail}` : ''}
+          </li>
+        {/each}
+      </ol>
+      {#if progressBackend.phase === 'failed' && logTail !== ''}
+        <pre class="log-tail">{logTail}</pre>
+      {/if}
+    </section>
+  {/if}
 
   {#if errorText}
     <div class="err-banner" role="alert">
