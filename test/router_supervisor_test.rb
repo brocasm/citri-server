@@ -81,7 +81,7 @@ class RouterSupervisorTest < Minitest::Test
 
   # Build a supervisor sharing this test's fakes, with a different `watch`
   # flag (reaper on/off). The default setup supervisor has `watch: false`.
-  def make_supervisor(watch:)
+  def make_supervisor(watch:, vram_probe: nil, vram_max: nil, vram_wait: 120)
     # `reap` is both a predicate (`child_dead?`) and a blocking wait2
     # (`start_reaper`). Block only for the reaper's own wait, so
     # `child_dead?`/`wait_ready` stay non-blocking in the reaper thread.
@@ -111,7 +111,8 @@ class RouterSupervisorTest < Minitest::Test
       log_io: ->(_backend) { @logs.fetch(_backend) },
       sleep: ->(_seconds) { nil },
       clock: @clock,
-      watch: watch
+      watch: watch,
+      vram_probe: vram_probe, vram_max: vram_max, vram_wait: vram_wait
     )
     @prober_polls = 0
     @prober_ok = true
@@ -609,6 +610,111 @@ class RouterSupervisorTest < Minitest::Test
     refute stop_thread.alive?
     assert_equal spawns_before, @spawns.size, 'no respawn after a stop during backoff'
     assert_equal 'stopped', sup.status('qwen4')[:state]
+  ensure
+    sup&.shutdown!
+  end
+
+  # PO 2026-12-27: the switch's VRAM gate polls until the dying engine releases
+  # GPU memory, then spawns. Journal `vram_wait` once, not on every poll.
+  def test_start_waits_for_vram_release_before_spawning
+    used = 4 * 1024**3
+    polls = 0
+    probe = lambda do
+      polls += 1
+      used = 512 * 1024**2 if polls >= 4
+      used
+    end
+    sup = make_supervisor(watch: false, vram_probe: probe, vram_max: 2 * 1024**3, vram_wait: 10)
+    res = sup.start('qwen4')
+    assert_equal true, res[:ok]
+    assert_equal 1, @spawns.size
+    assert_operator polls, :>=, 4
+    st = sup.status('qwen4')
+    steps = journal_steps(st)
+    assert_equal 1, steps.count('vram_wait'), 'vram_wait journaled once on entering wait'
+    assert_match(/used 4096 MB/, st[:journal].find { |e| e[:step] == 'vram_wait' }[:detail])
+  ensure
+    sup&.shutdown!
+  end
+
+  def test_start_fails_vram_busy_when_probe_stays_high
+    sup = make_supervisor(watch: false, vram_probe: -> { 4 * 1024**3 },
+                          vram_max: 2 * 1024**3, vram_wait: 2)
+    res = sup.start('qwen4')
+    assert_equal false, res[:ok]
+    assert_equal 'vram_busy', res[:code]
+    assert_match(/GPU memory still in use after 2s \(4096 MB > 2048 MB\)/, res[:error])
+    assert_empty @spawns, 'no spawn into a full GPU'
+    st = sup.status('qwen4')
+    assert_equal 'failed', st[:state]
+    assert_equal 'vram_busy', st[:code]
+    assert_includes journal_steps(st), 'vram_wait'
+    failed = st[:journal].find { |e| e[:step] == 'failed' }
+    assert_equal 'vram_busy', failed[:detail]
+  ensure
+    sup&.shutdown!
+  end
+
+  def test_vram_gate_skipped_when_probe_returns_nil
+    polls = 0
+    probe = -> { polls += 1; nil }
+    sup = make_supervisor(watch: false, vram_probe: probe, vram_max: 2 * 1024**3, vram_wait: 10)
+    assert_equal true, sup.start('qwen4')[:ok]
+    assert_equal 1, @spawns.size
+    assert_equal 1, polls
+    refute_includes journal_steps(sup.status('qwen4')), 'vram_wait'
+  ensure
+    sup&.shutdown!
+  end
+
+  # Leaked rackup orphans: terminate must TERM/KILL every tracked pid, not just
+  # the last one, and clear the pid list when done.
+  def test_terminate_tracks_and_kills_all_spawned_pids
+    @supervisor.start('qwen4')
+    pid1 = @supervisor.status('qwen4')[:pid]
+    pid2 = @supervisor.send(:spawn_child, 'qwen4', 4321)
+    entry = @supervisor.instance_variable_get(:@engines)['qwen4']
+    assert_equal [pid1, pid2], entry[:pids]
+
+    @children[pid1].ignore_term = true
+    @supervisor.instance_variable_set(:@reap, lambda do |pid|
+      pid == pid1 ? false : (@children[pid]&.alive == false)
+    end)
+    assert_equal true, @supervisor.stop('qwen4')[:ok]
+    assert_equal %w[TERM KILL], @children[pid1].signals
+    assert_equal %w[TERM], @children[pid2].signals
+    assert_empty entry[:pids]
+  end
+
+  def test_maybe_restart_gates_on_vram_and_does_not_crash_loop
+    sup = make_supervisor(watch: false, vram_probe: -> { 4 * 1024**3 },
+                          vram_max: 2 * 1024**3, vram_wait: 1)
+    sup.start('qwen4')
+    spawns_before = @spawns.size
+    res = sup.send(:maybe_restart, 'qwen4')
+    assert_equal false, res[:ok]
+    assert_equal 'vram_busy', res[:code]
+    assert_equal spawns_before, @spawns.size, 'no respawn while GPU is full'
+    st = sup.status('qwen4')
+    assert_equal 'failed', st[:state]
+    assert_equal 'vram_busy', st[:code]
+  ensure
+    sup&.shutdown!
+  end
+
+  def test_vram_gate_resends_kill_to_stubborn_tracked_pid
+    used = nil
+    sup = make_supervisor(watch: false, vram_probe: -> { used },
+                          vram_max: 2 * 1024**3, vram_wait: 2)
+    assert_equal true, sup.start('qwen4')[:ok]
+    pid = sup.status('qwen4')[:pid]
+    child = @children[pid]
+    child.define_singleton_method(:kill) { |sig| @signals << sig; false }
+    child.signals.concat(%w[TERM KILL]) # prior terminate gave up
+    used = 4 * 1024**3
+    res = sup.start('qwen4')
+    assert_equal 'vram_busy', res[:code]
+    assert_equal 2, child.signals.count('KILL'), 'gate re-sent KILL before failing'
   ensure
     sup&.shutdown!
   end
