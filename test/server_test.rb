@@ -1562,6 +1562,30 @@ class ServerSupervisorRunnerTest < Minitest::Test
     end
   end
 
+  # Nil-then-entry fake: first-ever start has no supervisor entry yet.
+  class NilThenEntrySupervisor < RecordingSupervisor
+    def initialize(gate, entry, pid: 4242)
+      super(state: 'starting', pid: pid)
+      @gate = gate
+      @entry = entry
+      @nil_seen = false
+    end
+
+    def start(backend)
+      @calls << ['start', backend]
+      @gate.pop
+      @reply
+    end
+
+    def status(_backend)
+      unless @nil_seen
+        @nil_seen = true
+        return nil
+      end
+      @entry
+    end
+  end
+
   # PO-1: call_guarded must register the child pid so the daemon's
   # ActionGuard can TERM+KILL it on the 300 s timeout.
   class PidWatchingSupervisor < RecordingSupervisor
@@ -1637,6 +1661,21 @@ class ServerSupervisorRunnerTest < Minitest::Test
     refute thread.alive?
     sleep 0.2
     assert_operator Thread.list.size, :<=, threads_before, 'watcher thread must be gone after call_guarded returns'
+  end
+
+  def test_call_guarded_pid_watcher_survives_nil_entry_then_fills_pid_box
+    gate = Queue.new
+    sup = NilThenEntrySupervisor.new(gate, { state: 'starting', pid: 4242, port: 9911, models: [] })
+    runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
+    pid_box = [nil]
+    thread = Thread.new { runner.call_guarded(:apply, 'start', 'citri-qwen4.service', pid_box: pid_box) }
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+    sleep 0.01 until pid_box[0] == 4242 || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+    assert_equal 4242, pid_box[0],
+                 'watcher must survive a nil status entry (first-ever start) and fill pid_box once the entry appears'
+    gate.push(:release)
+    thread.join(2)
+    refute thread.alive?
   end
 
 end

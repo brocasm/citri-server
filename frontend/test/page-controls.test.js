@@ -182,7 +182,7 @@ test('ControlsView renders a per-backend table with IP, port, requests, uptime c
 // --- 08-05: switch progress panel (Q8.7 / 08-UI-SPEC §1-3) -------------------
 test('08-05: progress panel markup, placement, and failed-only log tail', () => {
   assert.match(controlsView, /<section class="progress-panel" aria-label="Switch progress">/);
-  assert.match(controlsView, /\{#each journal as e \(e\.ts \+ e\.step\)\}/);
+  assert.match(controlsView, /\{#each journal as e, idx \(idx \+ ':' \+ e\.ts \+ ':' \+ e\.step\)\}/);
   assert.match(controlsView, /progressBackend\.phase === 'failed'/);
   assert.match(controlsView, /<pre class="log-tail">\{logTail\}<\/pre>/);
   assert.match(controlsView, /Phase: \{enginePhaseLabel\(progressBackend\.phase\)\} · \{fmtUptime\(progressBackend\.phase_elapsed\)\}/);

@@ -432,6 +432,26 @@ class RouterTest < Minitest::Test
     end
   end
 
+  def test_control_status_log_tail_scrubs_split_multibyte_char_on_truncation
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'qwen4', 'unit' => 'citri-qwen4.service', 'state' => 'active', 'active' => true }] }
+    end
+    # 4096 bytes: the last 2048-byte byteslice starts at byte 2048, the
+    # second byte of the 3-byte '€' (E2 82 AC) at bytes 2047-2049, leaving
+    # an invalid sequence in the tail.
+    log_tail = 'a' * 2047 + '€' + 'b' * 2046
+    supervisor = FakeSupervisor.new('qwen4' => { state: 'failed', log_tail: log_tail })
+    server = build_server(supervisor: supervisor, server_handler: bridge)
+    status, _headers, body = server.call(env_for('/control/status'))
+    assert_equal 200, status
+    qwen4 = JSON.parse(read_body(body))['backends'].find { |b| b['backend'] == 'qwen4' }
+    assert qwen4['log_tail'].valid_encoding?, 'truncated log_tail must be valid UTF-8'
+    # Scrubbing replaces each leftover continuation byte with U+FFFD (3 bytes),
+    # so the byte count grows past LOG_TAIL_MAX; the payload stays valid JSON.
+    assert_equal '��' + 'b' * 2046, qwen4['log_tail']
+  end
+
   def test_control_status_missing_or_unknown_phase_fields_do_not_crash
     bridge = ->(_action, _backend, _confirm) do
       { ok: true, action: 'status',

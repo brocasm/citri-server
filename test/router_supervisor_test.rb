@@ -569,4 +569,47 @@ class RouterSupervisorTest < Minitest::Test
   ensure
     sup&.shutdown!
   end
+
+  def test_maybe_restart_does_not_spawn_when_stop_flips_state_during_backoff
+    sup = make_supervisor(watch: false)
+    sup.start('qwen4')
+    pid = sup.status('qwen4')[:pid]
+    @children[pid].kill('TERM')
+    release = Queue.new
+    entered = Queue.new
+    sup.sleep = lambda do |seconds|
+      if seconds.is_a?(Integer)
+        entered.push(:blocked)
+        release.pop
+      end
+    end
+    # Block stop inside its first @mutex.synchronize (reset_journal is called
+    # under the lock), so the state is still `restarting` while maybe_restart
+    # wakes from backoff and reaches its re-check.
+    reset_entered = Queue.new
+    reset_release = Queue.new
+    sup.define_singleton_method(:reset_journal) do |entry|
+      reset_entered.push(:blocked)
+      reset_release.pop
+      entry[:journal] = []
+    end
+    spawns_before = @spawns.size
+    thread = Thread.new { sup.send(:maybe_restart, 'qwen4') }
+    entered.pop # maybe_restart is blocked in the backoff sleep
+    stop_thread = Thread.new { sup.stop('qwen4') }
+    reset_entered.pop # stop holds @mutex inside reset_journal
+    release.push(true)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+    sleep 0.01 until thread.status == 'sleep' || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+    assert_equal 'sleep', thread.status, 'maybe_restart must be blocked on @mutex before stop releases it'
+    reset_release.push(true)
+    thread.join(2)
+    stop_thread.join(2)
+    refute thread.alive?
+    refute stop_thread.alive?
+    assert_equal spawns_before, @spawns.size, 'no respawn after a stop during backoff'
+    assert_equal 'stopped', sup.status('qwen4')[:state]
+  ensure
+    sup&.shutdown!
+  end
 end
