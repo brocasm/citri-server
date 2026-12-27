@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Citri::HFCache` (download + resume on first start); discoverable as backend
   `ora` / `Muse-Glimmer-1.5-30B-Ora-3.1bpw`.
 
+### Changed
+- Control daemon plan now follows the discovered catalog (boot-time
+  `Catalog.discover` injected into the daemon): any discovered backend —
+  e.g. `ora` — is reportable via `/control/status` and controllable via
+  `/control/action`, instead of the frozen `qwen4`/`muse` allowlist.
+  Status and action replies drop the `unit` field (backend names only),
+  and the Controls select lists the discovered backends.
+
 ### Fixed
 - `install` creates the audit log's parent directory (default
   `/var/lib/citri-server`) and hands it to the install user — the daemon
