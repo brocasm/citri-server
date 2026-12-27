@@ -105,7 +105,7 @@ const MODEL_BACKEND_HINTS = Object.freeze({
   muse: ['museglimmer', 'glimmer']
 });
 
-// First active unit; else snapshot model match; else null.
+// First active backend; else snapshot model match; else null.
 export function currentBackend({ backends = [], engine = null } = {}) {
   const list = Array.isArray(backends) ? backends : [];
   const active = list.find((b) => b && (b.active === true || b.state === 'active'));

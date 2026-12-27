@@ -6,8 +6,8 @@ import { createControlsCore } from '../src/lib/controls.js';
 
 // --- engineState derivation table (02-PLAN §3.6) ----------------------------
 
-const backends = (qwen4, muse = { backend: 'muse', unit: 'citri-muse.service', state: 'inactive', active: false }) => [
-  { backend: 'qwen4', unit: 'citri-qwen4.service', state: qwen4, active: qwen4 === 'active' },
+const backends = (qwen4, muse = { backend: 'muse', state: 'inactive', active: false }) => [
+  { backend: 'qwen4', state: qwen4, active: qwen4 === 'active' },
   muse
 ];
 
@@ -126,7 +126,7 @@ test('ENGINE_STATE_VARIANT is a frozen whitelist of exactly six states', () => {
 
 // --- currentBackend ----------------------------------------------------------
 
-test('currentBackend: picks the active unit', () => {
+test('currentBackend: picks the active backend', () => {
   assert.equal(currentBackend({ backends: backends('active') }), 'qwen4');
   assert.equal(
     currentBackend({ backends: [{ backend: 'muse', state: 'active', active: true }] }),

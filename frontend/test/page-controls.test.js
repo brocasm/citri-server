@@ -24,11 +24,14 @@ test('ControlsView is rendered with the controls instance', () => {
   assert.match(page, /controls\.stop\(\)/);
 });
 
-test('ControlsView: exactly two options qwen4 and muse, inline confirm is an alertdialog', () => {
+test('ControlsView: backend select is populated from status data, no frozen list', () => {
   const backendSelect = controlsView.match(/<select\s+id="controls-backend-select"[\s\S]*?<\/select>/);
   assert.ok(backendSelect, '#controls-backend-select must exist');
-  const options = [...backendSelect[0].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(options, ['qwen4', 'muse']);
+  assert.match(backendSelect[0], /\{#each backends as b \(b\.backend\)\}/, 'options iterate data.backends');
+  assert.match(backendSelect[0], /<option value=\{b\.backend\}/);
+  assert.doesNotMatch(controlsView, /<option value="qwen4"/);
+  assert.doesNotMatch(controlsView, /<option value="muse"/);
+  assert.doesNotMatch(controlsView, /unitFor/);
   assert.match(controlsView, /role="alertdialog"/);
   assert.match(controlsView, /aria-labelledby=/);
   assert.match(controlsView, /aria-busy=\{busy\}/);
@@ -153,7 +156,7 @@ test('ControlsView default-engine handler maps empty to null and resets to the s
 test('ControlsView default-engine hint and bottom line are verbatim, with a disabled ghost option', () => {
   const hint = controlsView.match(/<p class="side-line" id="settings-default-engine-hint">([\s\S]*?)<\/p>/);
   assert.ok(hint, 'hint paragraph must exist');
-  for (const needle of ['next boots', 'multi-entry', 'mock', 'Engine unit + Switch', 'not applied now']) {
+  for (const needle of ['next boots', 'multi-entry', 'mock', 'Engine + Switch', 'not applied now']) {
     assert.ok(hint[1].includes(needle), `hint must contain ${needle}`);
   }
   assert.match(controlsView, /<option value=\{settings\.default_engine\} disabled>\{settings\.default_engine\} \(not installed\)<\/option>/);

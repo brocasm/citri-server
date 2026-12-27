@@ -30,8 +30,6 @@
   // Daemon error surfaced by the core (failed action or status unavailable).
   const errorText = $derived(controls.error);
 
-  const unitFor = (name) => (name === 'muse' ? 'citri-muse.service' : 'citri-qwen4.service');
-
   // Enablement per §3.6 / E-16: daemon down (daemonDown) → ALL actions disabled;
   // stopped → Start only; running → Stop/Restart/selector;
   // starting/stopping → all disabled; unknown → Start enabled, rest disabled.
@@ -129,22 +127,23 @@
     </div>
   {/if}
 
-  <div class="state-banner" role="status" aria-label="Engine state">
+    <div class="state-banner" role="status" aria-label="Engine state">
     <span class={`badge ${variant} big-badge`}>{state}</span>
     <div class="state-detail num">
-      Backend: <strong>{backendName || EM_DASH}</strong>{backendName ? ` — ${backendName === 'muse' ? 'MuseGlimmer15' : 'Citri Qwen4 35B'}` : ''}
+      Backend: <strong>{backendName || EM_DASH}</strong>
       <small>{lastActionLine}</small>
     </div>
     <div class="controls" style="margin-bottom:0;">
-      <label for="controls-backend-select">Engine unit
+      <label for="controls-backend-select">Engine
         <select id="controls-backend-select" aria-describedby="controls-backend-hint" disabled={!selectEnabled} onchange={onSelect}>
-          <option value="qwen4" selected={selected === 'qwen4'}>qwen4 — Citri Qwen4 35B</option>
-          <option value="muse" selected={selected === 'muse'}>muse — MuseGlimmer15</option>
+          {#each backends as b (b.backend)}
+            <option value={b.backend} selected={selected === b.backend}>{b.backend}</option>
+          {/each}
         </select>
       </label>
     </div>
   </div>
-  <p class="side-line" id="controls-backend-hint">Fixed list — exactly two units. Switching while running stops the current engine, then starts the other (confirm required).</p>
+  <p class="side-line" id="controls-backend-hint">Backends discovered from the server catalog. Switching while running stops the current engine, then starts the selected one (confirm required).</p>
 
   {#if progressBackend && (journal.length > 0 || logTail !== '')}
     <section class="progress-panel" aria-label="Switch progress">
@@ -240,7 +239,7 @@
         </select>
       </label>
     </div>
-    <p class="side-line" id="settings-default-engine-hint">Default engine — starts when citri-server next boots; not applied now. Saving replaces any multi-entry autostart list (e.g. from install --autoup). Use Engine unit + Switch to change the running engine immediately. Engines outside the two Engine unit controls (e.g. mock) start at boot but cannot be started or stopped from here.</p>
+    <p class="side-line" id="settings-default-engine-hint">Default engine — starts when citri-server next boots; not applied now. Saving replaces any multi-entry autostart list (e.g. from install --autoup). Use Engine + Switch to change the running engine immediately. Engines outside the Engine controls (e.g. mock) start at boot but cannot be started or stopped from here.</p>
     {#if settingsErrorText}
       <p class="side-line" role="alert">{settingsErrorText}</p>
     {/if}
@@ -251,11 +250,11 @@
     <div class="inline-confirm" role="alertdialog" aria-modal="false" aria-labelledby="controls-confirm-title">
       <p id="controls-confirm-title">
         {#if confirmKind === 'stop'}
-          <strong>Confirm stop</strong> — Stop <strong class="num">{unitFor(selected)}</strong> (backend {selected})? The running engine will be stopped; in-flight requests are cut.
+          <strong>Confirm stop</strong> — Stop <strong class="num">{selected}</strong>? The running engine will be stopped; in-flight requests are cut.
         {:else if confirmKind === 'restart'}
-          <strong>Confirm restart</strong> — Restart <strong class="num">{unitFor(selected)}</strong> (backend {selected})? The engine stops, then starts again on the same backend.
+          <strong>Confirm restart</strong> — Restart <strong class="num">{selected}</strong>? The engine stops, then starts again on the same backend.
         {:else}
-          <strong>Confirm hot-switch</strong> — Hot-switch to <strong class="num">{unitFor(selected)}</strong> (backend {selected})? Stops the current engine, then starts the selected unit. In-flight requests are cut.
+          <strong>Confirm hot-switch</strong> — Hot-switch to <strong class="num">{selected}</strong>? Stops the current engine, then starts the selected backend. In-flight requests are cut.
         {/if}
       </p>
       <div class="btn-row">
