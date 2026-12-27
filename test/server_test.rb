@@ -574,6 +574,29 @@ class ServerDaemonTest < Minitest::Test
     end
   end
 
+  def test_bridge_waits_past_empty_read_polls_for_slow_daemon
+    socket2 = File.join(@dir, 'bridge-slow.sock')
+    bridge = Citri::Dashboard::Server::Bridge.new(
+      socket_path: socket2, token_path: @token_path,
+      logger: @logger, action_timeout: 1
+    )
+    server = UNIXServer.new(socket2)
+    server_thread = Thread.new do
+      conn = server.accept
+      conn.gets
+      sleep 0.12
+      conn.write("#{JSON.generate('ok' => true, 'action' => 'start', 'backend' => 'qwen4')}\n")
+      conn.close
+    end
+    begin
+      reply = bridge.call('start', 'qwen4')
+      assert_equal true, reply['ok']
+    ensure
+      server_thread&.kill
+      server.close
+    end
+  end
+
   def test_every_case_appends_one_parseable_audit_line
     request({'action' => 'start', 'backend' => 'qwen4', 'token' => TOKEN})
     entry = last_audit
