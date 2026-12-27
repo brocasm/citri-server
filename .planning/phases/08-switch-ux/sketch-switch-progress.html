@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Citri — Phase 08 sketch: Switch progress panel (Engine control)</title>
+<style>
+  /* ── Tokens + base copied from frontend/src/app.css (Blueprint Signal) ── */
+  html[data-theme="dark"] {
+    --bg: #071426; --card: #0D213D; --fg: #EAF3FF; --muted: #A6BED8;
+    --border: #2C4C73; --grid: rgba(98, 200, 255, 0.09);
+    --info: #62C8FF; --success: #4CE0B3; --danger: #FF7A9C;
+    --warning: #FFC857; --juice: #FFD447;
+    --badge-success-text: #04101F; --badge-danger-text: #04101F;
+    --badge-warning-text: #04101F; --badge-info-text: #04101F;
+    --badge-secondary-text: var(--fg);
+    color-scheme: dark;
+  }
+  html[data-theme="light"] {
+    --bg: #E8F0F8; --card: #F5F9FD; --fg: #0C2340; --muted: #455F7E;
+    --border: #A9C2DC; --grid: rgba(11, 95, 165, 0.11);
+    --info: #0B5FA5; --success: #0B7556; --danger: #B31F4B;
+    --warning: #8A5400; --juice: #C78A00;
+    --badge-success-text: #FFFFFF; --badge-danger-text: #FFFFFF;
+    --badge-warning-text: #FFFFFF; --badge-info-text: #FFFFFF;
+    --badge-secondary-text: var(--fg);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background-color: var(--bg); color: var(--fg);
+    background-image:
+      linear-gradient(to right, var(--grid) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+    background-size: 24px 24px;
+    font: 13px/1.5 ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 20px; display: flex; flex-direction: column; gap: 20px; }
+  .num { font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+  .head { display: flex; align-items: flex-start; gap: 12px; border: 1px solid var(--border); border-left: 4px solid var(--info); background: var(--card); padding: 14px 16px; }
+  .head h1 { font-size: 18px; letter-spacing: 0.2em; text-transform: uppercase; margin: 0; }
+  .head p { margin: 2px 0 0; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+  .head-badges { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; margin-left: auto; }
+  .card { background: var(--card); border: 1px solid var(--border); border-top: 2px solid var(--info); border-radius: 2px; padding: 14px; }
+  .card h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.16em; color: var(--info); margin: 0 0 10px; }
+  .badge { display: inline-block; border-radius: 2px; border: 1px solid var(--border); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.12em; padding: 2px 8px; }
+  .badge.success { background: var(--success); color: var(--badge-success-text); border-color: var(--success); }
+  .badge.danger { background: var(--danger); color: var(--badge-danger-text); border-color: var(--danger); }
+  .badge.warning { background: var(--warning); color: var(--badge-warning-text); border-color: var(--warning); }
+  .badge.info { background: var(--info); color: var(--badge-info-text); border-color: var(--info); }
+  .badge.secondary { background: var(--border); color: var(--badge-secondary-text); }
+  button.ui-btn {
+    appearance: none; background: var(--card); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 2px; font: inherit; font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em;
+    padding: 4px 12px; min-height: 24px; min-width: 24px; cursor: pointer;
+  }
+  button.ui-btn:hover { border-color: var(--info); }
+  .btn {
+    appearance: none; background: var(--card); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 2px; font: inherit;
+    font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em;
+    padding: 8px 16px; min-height: 32px; cursor: pointer;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--info); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn.success { border-color: var(--success); color: var(--success); }
+  .btn.danger { border-color: var(--danger); color: var(--danger); }
+  .btn.warning { border-color: var(--warning); color: var(--warning); }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .controls label { color: var(--muted); font-size: 11px; display: flex; gap: 6px; align-items: center; }
+  .controls select, .controls input {
+    font: inherit; font-size: 11px; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 2px; padding: 3px 6px; min-height: 24px;
+  }
+  .controls select:disabled { opacity: 0.4; cursor: not-allowed; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  thead th { color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; font-size: 10px; }
+  .side-line { color: var(--muted); font-size: 11px; margin: 10px 0 0; }
+  .state-banner {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 14px; border: 1px solid var(--border); border-radius: 2px; background: var(--bg);
+  }
+  .state-banner .big-badge { font-size: 14px; padding: 6px 14px; letter-spacing: 0.16em; }
+  .state-banner .state-detail { flex: 1; min-width: 220px; font-size: 12px; }
+  .state-banner .state-detail small { display: block; color: var(--muted); font-size: 11px; }
+  .err-banner {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    border: 1px solid var(--border); border-left: 4px solid var(--danger);
+    background: var(--card); border-radius: 2px; padding: 10px 14px; font-size: 12px; margin-bottom: 10px;
+  }
+  .err-banner .banner-text { flex: 1; min-width: 200px; }
+
+  /* ── NEW in app.css (UI-SPEC §5, exactly these two selectors) ── */
+  .progress-panel {
+    margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border);
+    border-left: 4px solid var(--info); background: var(--card); border-radius: 2px;
+  }
+  .log-tail {
+    margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--border);
+    background: var(--bg); font-size: 11px; line-height: 1.4;
+    overflow: auto; max-height: 12rem; white-space: pre-wrap; word-break: break-word;
+  }
+
+  /* ── Sketch-only helpers (not proposed for app.css; may become inline or
+        existing conventions in the real component) ── */
+  .progress-title { margin: 0 0 4px; font-size: 12px; font-weight: 600; }
+  .progress-panel .side-line { margin: 0 0 8px; }
+  .progress-steps { list-style: none; margin: 0; padding: 0; font-size: 12px; line-height: 1.7; }
+  .state-cap { margin: 0 0 -8px; color: var(--muted); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; }
+  .state-cap code { color: var(--fg); font: inherit; text-transform: none; letter-spacing: 0; }
+  .foot { border-top: 1px solid var(--border); padding-top: 10px; font-size: 11px; color: var(--muted); display: flex; gap: 16px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main>
+  <header class="head">
+    <div>
+      <h1>Citri Monitor</h1>
+      <p>Engine control · phase 08 sketch — switch progress panel</p>
+    </div>
+    <button type="button" class="ui-btn" id="themeBtn" aria-label="Toggle light/dark theme">Theme</button>
+    <div class="head-badges">
+      <span class="badge success">live</span>
+      <span class="badge secondary">muse</span>
+    </div>
+  </header>
+
+  <!-- ───────────────────────── STATE A — mid-switch ───────────────────────── -->
+  <p class="state-cap">State A — mid-switch · phase <code>waiting_ready</code> · poll 1 s · busy held · panel inserted between the hint line and the error banner / Backend details table</p>
+
+  <section class="card" aria-label="Engine control" aria-busy="true">
+    <h2>Engine control</h2>
+
+    <div class="state-banner" role="status" aria-label="Engine state">
+      <span class="badge warning big-badge">starting</span>
+      <div class="state-detail num">
+        Backend: <strong>muse</strong> — MuseGlimmer15
+        <small>last action: switch · muse · 2026-12-26 12:04:18 · ok</small>
+      </div>
+      <div class="controls" style="margin-bottom:0;">
+        <label for="select-a">Engine unit
+          <select id="select-a" disabled>
+            <option value="qwen4">qwen4 — Citri Qwen4 35B</option>
+            <option value="muse" selected>muse — MuseGlimmer15</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <p class="side-line" id="controls-backend-hint-a">Fixed list — exactly two units. Switching while running stops the current engine, then starts the other (confirm required).</p>
+
+    <section class="progress-panel" aria-label="Switch progress">
+      <p class="progress-title">Switch progress — muse</p>
+      <p class="side-line num">Phase: Waiting for readiness · 42s</p>
+      <ol class="progress-steps">
+        <li class="num">12:04:18 Stopping</li>
+        <li class="num">12:04:19 Terminating</li>
+        <li class="num">12:04:23 Exited</li>
+        <li class="num">12:04:24 Spawning</li>
+        <li class="num">12:04:25 Waiting for readiness</li>
+      </ol>
+    </section>
+
+    <div style="margin-top:14px;" class="table-wrap">
+      <table aria-label="Backend details">
+        <thead><tr><th>Backend</th><th>IP</th><th>Port</th><th>Requests</th><th>Uptime</th><th>State</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="num">qwen4</td><td class="num">127.0.0.1</td><td class="num">8081</td>
+            <td class="num">1,204</td><td class="num">3h 12m</td>
+            <td><span class="badge secondary">inactive</span></td>
+          </tr>
+          <tr>
+            <td class="num">muse</td><td class="num">127.0.0.1</td><td class="num">8082</td>
+            <td class="num">0</td><td class="num">—</td>
+            <td><span class="badge secondary">activating</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="btn-row" style="margin-top:12px;">
+      <button type="button" class="btn success" disabled>Start</button>
+      <button type="button" class="btn danger" disabled>Stop</button>
+      <button type="button" class="btn warning" disabled>Restart</button>
+    </div>
+    <p class="side-line">Stop and hot-switch always confirm. Restart confirms too (recommended for consistency). Buttons disable while an action is in flight.</p>
+  </section>
+
+  <!-- ───────────────────────── STATE B — failed ───────────────────────── -->
+  <p class="state-cap">State B — failed · phase <code>failed</code> · err-banner + journal + log_tail (engine badge stays <code>unknown</code> per Q8.4; detail lives in the panel + log_tail + err-banner)</p>
+
+  <section class="card" aria-label="Engine control">
+    <h2>Engine control</h2>
+
+    <div class="state-banner" role="status" aria-label="Engine state">
+      <span class="badge danger big-badge">unknown</span>
+      <div class="state-detail num">
+        Backend: <strong>muse</strong> — MuseGlimmer15
+        <small>last action: switch · muse · 2026-12-26 12:04:18 · engine_exited</small>
+      </div>
+      <div class="controls" style="margin-bottom:0;">
+        <label for="select-b">Engine unit
+          <select id="select-b">
+            <option value="qwen4">qwen4 — Citri Qwen4 35B</option>
+            <option value="muse" selected>muse — MuseGlimmer15</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <p class="side-line" id="controls-backend-hint-b">Fixed list — exactly two units. Switching while running stops the current engine, then starts the other (confirm required).</p>
+
+    <section class="progress-panel" aria-label="Switch progress">
+      <p class="progress-title">Switch progress — muse</p>
+      <p class="side-line num">Phase: Failed · 6s</p>
+      <ol class="progress-steps">
+        <li class="num">12:04:18 Stopping</li>
+        <li class="num">12:04:19 Terminating</li>
+        <li class="num">12:04:23 Exited</li>
+        <li class="num">12:04:24 Spawning</li>
+        <li class="num">12:04:25 Waiting for readiness</li>
+        <li class="num">12:09:25 Failed — engine_exited</li>
+      </ol>
+      <pre class="log-tail">srv  load_model: loading model '/srv/models/muse-glimmer15-Q4_K_M.gguf'
+llama_model_loader: loaded meta data with 33 key-value pairs and 545 tensors from /srv/models/muse-glimmer15-Q4_K_M.gguf
+llama_model_loader: Dumping metadata keys and values so you can search for them
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   1:                               general.type str              = model
+llama_model_loader: - kv   2:                               general.name str              = MuseGlimmer15
+llama_model_loader: - kv   3:                         general.size_label str              = 15B
+llama_model_loader: - kv   4:                               general.license str              = apache-2.0
+llama_model_loader: - kv   5:                   general.quantization_version u32              = 2
+llama_model_loader: - kv   6:                               general.file_type u32              = 15
+llama_model_loader: - kv   7:                       llama.block_count u32              = 40
+llama_model_loader: - kv   8:                    llama.context_length u32              = 8192
+llama_model_loader: - kv   9:                  llama.embedding_length u32              = 5120
+llama_model_loader: - kv  10:               llama.feed_forward_length u32              = 14336
+llama_model_loader: - kv  11:              llama.attention.head_count u32              = 40
+llama_model_loader: - kv  12:           llama.attention.head_count_kv u32              = 8
+llama_model_loader: - kv  13:                    llama.rope.freq_base f32              = 1000000.000000
+llama_model_loader: - kv  14:                          general.quantized_by str              = unsloth
+llama_model_loader: load_tensors: loading model tensors, this can take a while... (mmap = true)
+llama_model_loader: load_tensors: layer   0 assigned to device ROCm0, type q4_K
+llama_model_loader: load_tensors: layer   1 assigned to device ROCm0, type q6_K
+llama_model_loader: load_tensors: layer   2 assigned to device ROCm0, type q6_K
+ggml_cuda_host_malloc: failed to allocate 1600.00 MiB on device 0: cudaMalloc failed: out of memory
+llama_model_loader: failed to load model 'muse-glimmer15-Q4_K_M.gguf'
+srv  init: exiting due to model load failure</pre>
+    </section>
+
+    <div class="err-banner" role="alert" style="margin-top:12px;">
+      <span class="badge danger">failed</span>
+      <span class="banner-text num">action switch failed: engine_exited</span>
+      <button type="button" class="ui-btn" onclick="this.closest('.err-banner').remove()">Dismiss</button>
+    </div>
+
+    <div class="table-wrap">
+      <table aria-label="Backend details">
+        <thead><tr><th>Backend</th><th>IP</th><th>Port</th><th>Requests</th><th>Uptime</th><th>State</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="num">qwen4</td><td class="num">127.0.0.1</td><td class="num">8081</td>
+            <td class="num">1,204</td><td class="num">3h 12m</td>
+            <td><span class="badge secondary">inactive</span></td>
+          </tr>
+          <tr>
+            <td class="num">muse</td><td class="num">127.0.0.1</td><td class="num">8082</td>
+            <td class="num">0</td><td class="num">—</td>
+            <td><span class="badge secondary">failed</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="btn-row" style="margin-top:12px;">
+      <button type="button" class="btn success">Start</button>
+      <button type="button" class="btn danger" disabled>Stop</button>
+      <button type="button" class="btn warning" disabled>Restart</button>
+    </div>
+    <p class="side-line">Stop and hot-switch always confirm. Restart confirms too (recommended for consistency). Buttons disable while an action is in flight.</p>
+  </section>
+
+  <footer class="foot">
+    <span>SKETCH — throwaway mockup, phase 08 switch UX · all values mock · panel is a named region (no aria-live) · journal ≤ 20 entries, log_tail ≤ 2048 B from /control/status</span>
+  </footer>
+</main>
+
+<script>
+  // Theme toggle — same data-theme mechanism as the real app (prefs.js setTheme).
+  document.getElementById('themeBtn').addEventListener('click', () => {
+    const html = document.documentElement;
+    html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark';
+  });
+</script>
+</body>
+</html>
