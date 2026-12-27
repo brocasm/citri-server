@@ -341,6 +341,132 @@ class RouterTest < Minitest::Test
     assert_nil muse['uptime'], 'no started_at => no uptime, never fabricated'
   end
 
+  # --- 08-02: enriched /control/status — phase/journal/log_tail + supervisor-only entries ---
+
+  def test_control_status_enriches_phase_phase_since_phase_elapsed_and_journal
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'qwen4', 'unit' => 'citri-qwen4.service', 'state' => 'active', 'active' => true }] }
+    end
+    since = Time.now.to_i - 12
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: Time.now.to_i - 60, requests: 5,
+                   phase_since: since,
+                   journal: [{ ts: since, step: 'starting' }, { ts: since + 1, step: 'ready' }] }
+    )
+    server = build_server(supervisor: supervisor, server_handler: bridge)
+    before = Time.now.to_i
+    status, _headers, body = server.call(env_for('/control/status'))
+    after = Time.now.to_i
+    assert_equal 200, status
+    qwen4 = JSON.parse(read_body(body))['backends'].find { |b| b['backend'] == 'qwen4' }
+    assert_equal 'active', qwen4['state'], 'daemon state untouched'
+    assert_equal true, qwen4['active'], 'daemon active untouched'
+    assert_equal 'ready', qwen4['phase']
+    assert_equal since, qwen4['phase_since']
+    assert_operator qwen4['phase_elapsed'], :>=, before - since
+    assert_operator qwen4['phase_elapsed'], :<=, after - since
+    assert_equal [{ 'ts' => since, 'step' => 'starting' }, { 'ts' => since + 1, 'step' => 'ready' }],
+                 qwen4['journal']
+    assert_nil qwen4['log_tail']
+  end
+
+  def test_control_status_appends_supervisor_only_backends_sorted
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'qwen4', 'unit' => 'citri-qwen4.service', 'state' => 'active', 'active' => true }] }
+    end
+    since = Time.now.to_i - 3
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: Time.now.to_i - 60, requests: 5 },
+      'zeta' => { state: 'failed', port: 9411, started_at: nil, requests: 1, phase_since: since,
+                  journal: [{ ts: since, step: 'failed' }], log_tail: 'boom' },
+      'mock' => { state: 'ready', port: 9400, started_at: Time.now.to_i - 30, requests: 7,
+                  phase_since: since, journal: [{ ts: since, step: 'ready' }] }
+    )
+    server = build_server(supervisor: supervisor, server_handler: bridge)
+    status, _headers, body = server.call(env_for('/control/status'))
+    assert_equal 200, status
+    backends = JSON.parse(read_body(body))['backends']
+    assert_equal %w[qwen4 mock zeta], backends.map { |b| b['backend'] },
+                 'supervisor-only entries appended at the end, sorted by name'
+    mock = backends[1]
+    assert_nil mock['unit']
+    assert_equal 'active', mock['state']
+    assert_equal true, mock['active']
+    assert_equal '127.0.0.1', mock['ip']
+    assert_equal 9400, mock['port']
+    assert_equal 7, mock['requests']
+    assert_equal 30, mock['uptime']
+    assert_equal 'ready', mock['phase']
+    assert_equal since, mock['phase_since']
+    assert_equal [{ 'ts' => since, 'step' => 'ready' }], mock['journal']
+    assert_nil mock['log_tail']
+    zeta = backends[2]
+    assert_equal 'failed', zeta['state']
+    assert_equal false, zeta['active']
+    assert_equal 'failed', zeta['phase']
+    assert_equal 'boom', zeta['log_tail']
+    assert_nil zeta['uptime']
+  end
+
+  def test_control_status_log_tail_only_when_failed
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'qwen4', 'unit' => 'citri-qwen4.service', 'state' => 'active', 'active' => true }] }
+    end
+    cases = [
+      [{ state: 'failed', log_tail: 'tail-1' }, 'tail-1'],
+      [{ state: 'ready', log_tail: 'residual' }, nil],
+      [{ state: 'failed' }, nil]
+    ]
+    cases.each do |info, expected|
+      supervisor = FakeSupervisor.new('qwen4' => info)
+      server = build_server(supervisor: supervisor, server_handler: bridge)
+      _status, _headers, body = server.call(env_for('/control/status'))
+      qwen4 = JSON.parse(read_body(body))['backends'].find { |b| b['backend'] == 'qwen4' }
+      assert_equal expected, qwen4['log_tail'], "info=#{info.inspect}"
+      assert_includes %w[phase phase_since phase_elapsed journal log_tail], qwen4.keys, 'all five keys present'
+      assert_equal %w[phase phase_since phase_elapsed journal log_tail].sort, qwen4.keys.grep(%w[phase phase_since phase_elapsed journal log_tail]).sort
+    end
+  end
+
+  def test_control_status_missing_or_unknown_phase_fields_do_not_crash
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'qwen4', 'unit' => 'citri-qwen4.service', 'state' => 'inactive', 'active' => false }] }
+    end
+    cases = [
+      [{ port: 9130 }, nil, [], nil], # no :state/:journal/:phase_since
+      [{ state: 'mysterious', journal: 'not-an-array', phase_since: 'soon' }, nil, [], nil],
+      [{ state: 'waiting_ready', journal: [{ ts: 1, step: 'waiting_ready' }], phase_since: nil },
+       'waiting_ready', [{ 'ts' => 1, 'step' => 'waiting_ready' }], nil]
+    ]
+    cases.each do |info, phase, journal, phase_since|
+      supervisor = FakeSupervisor.new('qwen4' => info)
+      server = build_server(supervisor: supervisor, server_handler: bridge)
+      status, _headers, body = server.call(env_for('/control/status'))
+      assert_equal 200, status, info.inspect
+      qwen4 = JSON.parse(read_body(body))['backends'].find { |b| b['backend'] == 'qwen4' }
+      assert_equal phase, qwen4['phase'], info.inspect
+      assert_equal journal, qwen4['journal'], info.inspect
+      assert_equal phase_since, qwen4['phase_since'], info.inspect
+      assert_nil qwen4['phase_elapsed'], info.inspect
+      assert_nil qwen4['log_tail'], info.inspect
+    end
+  end
+
+  def test_control_status_non_hash_supervisor_table_is_unchanged
+    bridge = ->(_action, _backend, _confirm) { { ok: true, action: 'status', backends: [] } }
+    supervisor = FakeSupervisor.new
+    def supervisor.statuses; []; end
+    server = build_server(supervisor: supervisor, server_handler: bridge)
+    status, _headers, body = server.call(env_for('/control/status'))
+    assert_equal 200, status
+    assert_equal({ 'ok' => true, 'action' => 'status', 'backends' => [], 'queued' => 0,
+                   'publisher_reachable' => false }, JSON.parse(read_body(body)))
+  end
+
   # P5-D9: /control/status must report publisher_reachable from the active
   # engine's supervisor state (`ready`), never by probing the router's own port.
   def test_control_status_publisher_reachable_true_when_mounted_engine_is_ready

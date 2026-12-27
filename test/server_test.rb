@@ -394,6 +394,43 @@ class ServerDaemonTest < Minitest::Test
     end
   end
 
+  # End-to-end guard: when the runner writes pid_box[0] and outlives the guard,
+  # the daemon TERM+KILLs exactly that pid (subclass records the kill).
+  def test_guarded_call_kills_pid_registered_in_pid_box_on_timeout
+    runner = Class.new(ControlTestHelpers::FakeRunner) do
+      def call_guarded(method, *args, pid_box: nil)
+        pid_box[0] = 4242
+        sleep 2
+        apply(*args)
+      end
+    end.new
+    socket2 = File.join(@dir, 'kill.sock')
+    daemon = Citri::Dashboard::Server::Daemon.new(
+      socket_path: socket2, token_path: @token_path,
+      audit_path: @audit_path, runner: runner, logger: @logger, guard: 0.2
+    )
+    daemon.define_singleton_method(:kill_child) { |pid| @killed_pids << pid }
+    daemon.instance_variable_set(:@killed_pids, [])
+    thread = daemon.serve_thread
+    begin
+      reply = nil
+      client = Thread.new do
+        UNIXSocket.open(socket2) do |sock|
+          sock.write(JSON.generate({ 'action' => 'start', 'backend' => 'qwen4', 'token' => TOKEN }))
+          sock.write("\n")
+          reply = JSON.parse(sock.gets)
+        end
+      end
+      client.join(5)
+      assert_equal 'timeout', reply['code']
+      assert_equal [4242], daemon.instance_variable_get(:@killed_pids)
+    ensure
+      daemon.stop
+      thread&.kill
+      client&.kill
+    end
+  end
+
   # P5 hotfix 8 (prod, screenshot PO): a slow engine boot (~35 s simulated)
   # must answer ok instead of failing at the old wall-clock limits.
   def test_slow_start_past_30s_answers_ok
@@ -1504,8 +1541,10 @@ class ServerSupervisorRunnerTest < Minitest::Test
   class RecordingSupervisor
     attr_reader :calls
 
-    def initialize(reply = { ok: true, code: nil })
-      @reply = reply
+    def initialize(reply = nil, state: 'ready', pid: nil, **opts)
+      @reply = opts.empty? ? (reply || { ok: true, code: nil }) : opts
+      @state = state
+      @pid = pid
       @calls = []
     end
 
@@ -1517,7 +1556,24 @@ class ServerSupervisorRunnerTest < Minitest::Test
     end
 
     def status(backend)
-      { state: 'ready', port: 9911, models: [] }
+      entry = { state: @state, port: 9911, models: [] }
+      entry[:pid] = @pid if @pid
+      entry
+    end
+  end
+
+  # PO-1: call_guarded must register the child pid so the daemon's
+  # ActionGuard can TERM+KILL it on the 300 s timeout.
+  class PidWatchingSupervisor < RecordingSupervisor
+    def initialize(gate, state: 'starting', pid: 4242)
+      super(state: state, pid: pid)
+      @gate = gate
+    end
+
+    def start(backend)
+      @calls << ['start', backend]
+      @gate.pop # block until the test has seen the pid in the box
+      @reply
     end
   end
 
@@ -1547,6 +1603,42 @@ class ServerSupervisorRunnerTest < Minitest::Test
     runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
     assert_equal 'active', runner.is_active('citri-qwen4.service')
   end
+
+  def test_is_active_translates_every_supervisor_state
+    cases = {
+      'ready' => 'active',
+      'starting' => 'activating',
+      'waiting_ready' => 'activating',
+      'restarting' => 'activating',
+      'failed' => 'failed',
+      'stopping' => 'inactive',
+      'stopped' => 'inactive',
+      nil => 'inactive'
+    }
+    cases.each do |state, expected|
+      sup = RecordingSupervisor.new(state: state)
+      runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
+      assert_equal expected, runner.is_active('citri-qwen4.service'), "supervisor state #{state.inspect}"
+    end
+  end
+
+  def test_call_guarded_registers_child_pid_in_pid_box
+    gate = Queue.new
+    sup = PidWatchingSupervisor.new(gate)
+    runner = Citri::Dashboard::Server::SupervisorRunner.new(sup)
+    pid_box = [nil]
+    threads_before = Thread.list.size
+    thread = Thread.new { runner.call_guarded(:apply, 'start', 'citri-qwen4.service', pid_box: pid_box) }
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+    sleep 0.01 until pid_box[0] == 4242 || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+    assert_equal 4242, pid_box[0], 'watcher must copy the supervisor pid into pid_box while apply runs'
+    gate.push(:release)
+    thread.join(2)
+    refute thread.alive?
+    sleep 0.2
+    assert_operator Thread.list.size, :<=, threads_before, 'watcher thread must be gone after call_guarded returns'
+  end
+
 end
 
 # P5 hotfix 9 (gpu-box prod crash): serve bound 127.0.0.1 in hardcode while
