@@ -178,3 +178,73 @@ test('ControlsView renders a per-backend table with IP, port, requests, uptime c
   assert.match(controlsView, /b\.requests/);
   assert.match(controlsView, /fmtUptime/);
 });
+
+// --- 08-05: switch progress panel (Q8.7 / 08-UI-SPEC §1-3) -------------------
+test('08-05: progress panel markup, placement, and failed-only log tail', () => {
+  assert.match(controlsView, /<section class="progress-panel" aria-label="Switch progress">/);
+  assert.match(controlsView, /\{#each journal as e \(e\.ts \+ e\.step\)\}/);
+  assert.match(controlsView, /progressBackend\.phase === 'failed'/);
+  assert.match(controlsView, /<pre class="log-tail">\{logTail\}<\/pre>/);
+  assert.match(controlsView, /Phase: \{enginePhaseLabel\(progressBackend\.phase\)\} · \{fmtUptime\(progressBackend\.phase_elapsed\)\}/);
+  assert.match(controlsView, /\{timeLabel\(e\.ts\)\} \{stepLabel\(e\.step\)\}/);
+  assert.match(controlsView, /Switch progress — \{progressBackend\.backend\}/);
+  // No aria-live anywhere in the component (1 s poll must not announce).
+  assert.doesNotMatch(controlsView, /aria-live/);
+  // Placement: immediately after the Engine unit hint, before the error banner.
+  const hint = controlsView.indexOf('id="controls-backend-hint"');
+  const panel = controlsView.indexOf('<section class="progress-panel"');
+  const error = controlsView.indexOf('{#if errorText}');
+  assert.ok(hint > -1 && panel > -1 && error > -1, 'hint, panel, and error banner must exist');
+  assert.ok(hint < panel && panel < error, `panel must sit between hint(${hint}) and error banner(${error})`);
+});
+
+test('08-05: progress panel imports and whitelisted helpers', () => {
+  const importLine = controlsView.match(/import \{[^}]+\} from '#lib\/derive\.js'/);
+  assert.ok(importLine, 'derive.js import line must exist');
+  for (const name of ['enginePhaseLabel', 'stepLabel', 'isTransientPhase', 'fmtUptime', 'timeLabel']) {
+    assert.ok(importLine[0].includes(name), `derive import must include ${name}`);
+  }
+  assert.doesNotMatch(importLine[0], /\bisTransient\b(?!\w)/, 'must import isTransientPhase, not isTransient');
+  // Hidden until a journal entry or log_tail exists on the focus backend.
+  assert.match(controlsView, /\{#if progressBackend && \(journal\.length > 0 \|\| logTail !== ''\)\}/);
+  assert.match(controlsView, /const journal = \$derived\(Array\.isArray\(progressBackend\?\.journal\) \? progressBackend\.journal : \[\]\)/);
+  assert.match(controlsView, /const logTail = \$derived\(typeof progressBackend\?\.log_tail === 'string' \? progressBackend\.log_tail : ''\)/);
+  // Focus precedence: transient, then selected, then active (backendName), then null.
+  const progress = controlsView.match(/const progressBackend = \$derived\(([\s\S]*?)\n  \);/);
+  assert.ok(progress, 'progressBackend derivation must exist');
+  const order = [
+    progress[1].indexOf('isTransientPhase(b.phase)'),
+    progress[1].indexOf('b.backend === selected'),
+    progress[1].indexOf('b.backend === backendName'),
+    progress[1].indexOf('null')
+  ];
+  assert.ok(order.every((i) => i > -1), `progressBackend predicates missing: ${order}`);
+  assert.ok(order[0] < order[1] && order[1] < order[2] && order[2] < order[3], 'precedence must be transient → selected → active → null');
+  // Phase/step never used raw as text or class outside the whitelisted helpers.
+  assert.doesNotMatch(controlsView, /\$\{b\.phase\}/);
+  assert.doesNotMatch(controlsView, /\$\{e\.step\}/);
+  assert.doesNotMatch(controlsView, /\$\{progressBackend\.phase\}/);
+  assert.doesNotMatch(controlsView, /class="[^"]*\{e\.step\}/);
+  assert.doesNotMatch(controlsView, /class="[^"]*\{b\.phase\}/);
+  // phase_elapsed only from the server field; no browser-clock tick.
+  assert.doesNotMatch(controlsView, /setInterval/);
+});
+
+test('08-05: app.css gains only .progress-panel and .log-tail, no new tokens', () => {
+  assert.ok(appCss.includes('.progress-panel'), 'app.css must contain .progress-panel');
+  assert.ok(appCss.includes('.log-tail'), 'app.css must contain .log-tail');
+  const panel = appCss.match(/\.progress-panel \{([\s\S]*?)\}/);
+  const tail = appCss.match(/\.log-tail \{([\s\S]*?)\}/);
+  assert.ok(panel && tail, 'both progress selectors must have a rule body');
+  assert.match(panel[1], /border-left: 4px solid var\(--info\)/);
+  assert.match(tail[1], /overflow: auto/);
+  assert.match(tail[1], /max-height: 12rem/);
+  // No new palette token: the token block is exactly the known theme names.
+  const tokenNames = [...appCss.matchAll(/^\s*(--[a-z-]+):/gm)].map((m) => m[1]);
+  assert.deepEqual([...new Set(tokenNames)].sort(), [
+    '--badge-danger-text', '--badge-info-text', '--badge-secondary-text',
+    '--badge-success-text', '--badge-warning-text', '--bg', '--border',
+    '--card', '--danger', '--fg', '--grid', '--info', '--juice', '--muted',
+    '--success', '--warning'
+  ]);
+});
