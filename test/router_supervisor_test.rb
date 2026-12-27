@@ -683,7 +683,7 @@ class RouterSupervisorTest < Minitest::Test
     assert_equal true, @supervisor.stop('qwen4')[:ok]
     assert_equal %w[TERM KILL], @children[pid1].signals
     assert_equal %w[TERM], @children[pid2].signals
-    assert_empty entry[:pids]
+    assert_equal [pid1], entry[:pids], 'unreaped zombie stays tracked for the VRAM gate'
   end
 
   def test_maybe_restart_gates_on_vram_and_does_not_crash_loop
@@ -709,10 +709,12 @@ class RouterSupervisorTest < Minitest::Test
     assert_equal true, sup.start('qwen4')[:ok]
     pid = sup.status('qwen4')[:pid]
     child = @children[pid]
-    child.define_singleton_method(:kill) { |sig| @signals << sig; false }
-    child.signals.concat(%w[TERM KILL]) # prior terminate gave up
+    child.define_singleton_method(:kill) { |sig| @signals << sig; false } # never dies
+    assert_equal true, sup.stop('qwen4')[:ok]
+    assert_equal %w[TERM KILL], child.signals
+    assert_equal [pid], sup.instance_variable_get(:@engines)['qwen4'][:pids]
     used = 4 * 1024**3
-    res = sup.start('qwen4')
+    res = sup.start('muse')
     assert_equal 'vram_busy', res[:code]
     assert_equal 2, child.signals.count('KILL'), 'gate re-sent KILL before failing'
   ensure

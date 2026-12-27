@@ -34,7 +34,8 @@ module Citri
       attr_writer :prober, :sleep, :reserve, :spawn
 
       def initialize(catalog:, spawn:, kill:, reap:, log_io:, sleep:, clock:,
-                     prober: nil, reserve: nil, watch: true)
+                     prober: nil, reserve: nil, watch: true,
+                     vram_probe: nil, vram_wait: 120, vram_max: nil)
         @catalog = catalog
         @spawn = spawn
         @kill = kill
@@ -53,6 +54,9 @@ module Citri
         }
         @reserve = reserve || -> { Ports.reserve }
         @watch = watch
+        @vram_probe = vram_probe
+        @vram_wait = vram_wait
+        @vram_max = vram_max
         @engines = {}
         @mutex = Mutex.new
         @reaper_threads = {}
@@ -73,11 +77,16 @@ module Citri
 
           # HF15: requests counts requests routed to this backend; started_at
           # is stamped when the engine becomes ready (uptime anchor).
-          @engines[backend] = { ru: entry[:ru], models: entry[:models], pid: nil, port: nil,
-                                state: 'starting', attempts: 0, log: +'',
-                                requests: 0, started_at: nil, phase_since: nil, journal: [] }
+          @engines[backend] = { ru: entry[:ru], models: entry[:models], pid: nil, pids: [], port: nil,
+                                 state: 'starting', attempts: 0, log: +'',
+                                 requests: 0, started_at: nil, phase_since: nil, journal: [] }
           transition(@engines[backend], 'starting', step: 'starting')
         end
+
+        # PO 2026-12-27: the VRAM gate runs here (busy checked, entry live)
+        # so no spawn can begin while the previous engine still holds VRAM.
+        vram = wait_vram_free(backend)
+        return vram if vram
 
         spawn_with_retry(backend, deadline)
       end
@@ -97,7 +106,9 @@ module Citri
         { ok: true, code: nil }
       end
 
-      # Stop every engine that is running, then start `backend`.
+      # Stop every engine that is running, then start `backend`. VRAM release
+      # is guaranteed by terminate (TERM/KILL, all tracked pids) plus the
+      # VRAM gate in start before the new spawn (PO 2026-12-27).
       def switch(backend)
         running = @engines.select { |_name, entry| RUNNING_STATES.include?(entry[:state]) }
         running.each_key do |name|
@@ -244,7 +255,6 @@ module Citri
           port = @reserve.call
           pid = spawn_child(backend, port)
           @mutex.synchronize do
-            entry[:pid] = pid
             entry[:port] = port
             note(entry, 'spawning')
           end
@@ -299,7 +309,15 @@ module Citri
       def spawn_child(backend, port)
         argv = engine_argv(backend, port)
         io = @log_io.call(backend)
-        @spawn.call(argv, io)
+        pid = @spawn.call(argv, io)
+        @mutex.synchronize do
+          entry = @engines[backend]
+          if entry
+            entry[:pid] = pid
+            entry[:pids] = Array(entry[:pids]) + [pid]
+          end
+        end
+        pid
       end
 
       # P5-D5: fixed argv, rackup -s webrick, 127.0.0.1, reserved port.
@@ -326,17 +344,25 @@ module Citri
 
       def child_dead?(backend)
         entry = @engines[backend]
-        return false unless entry[:pid]
+        return false unless entry
 
-        @reap.call(entry[:pid]) == true
+        pids = Array(entry[:pids])
+        pids = [entry[:pid]].compact if pids.empty?
+        return false if pids.empty?
+
+        pids.all? { |pid| @reap.call(pid) == true }
       end
 
       # The sole wait2 caller (P5-D13): one thread per child. On death it marks
       # the engine `failed` with `engine_exited` and applies the restart policy.
+      # `@reap` is a non-blocking probe (live child -> false), so poll: the
+      # reaper must never mark a live, still-loading engine as exited.
       def start_reaper(backend, pid)
         @reaper_threads[backend] = Thread.new do
           begin
-            @reap.call(pid) # blocks until the child is reaped
+            until @reap.call(pid) == true
+              @sleep.call(POLL_SECONDS)
+            end
             failed = @mutex.synchronize do
               entry = @engines[backend]
               if entry && entry[:pid] == pid && RUNNING_STATES.include?(entry[:state])
@@ -362,6 +388,9 @@ module Citri
         return unless entry
         return if entry[:attempts] >= MAX_ATTEMPTS
         return if log_tail(backend).match?(FORBIDDEN_RESTART_RE)
+
+        vram = wait_vram_free(backend)
+        return vram if vram
 
         backoff = @mutex.synchronize do
           entry[:attempts] += 1
@@ -400,29 +429,39 @@ module Citri
       # engine before that (muse 0.3.2 aborts boot when free VRAM is short).
       def terminate(backend)
         entry = @engines[backend]
-        pid = entry && entry[:pid]
-        return unless pid
+        pids = entry ? live_pids(entry) : []
+        return if pids.empty? && !(entry && entry[:pid])
 
         @mutex.synchronize { note(entry, 'terminating') }
-        kill_child(backend)
+        pids.each { |pid| @kill.call(pid, 'TERM') rescue nil }
         started = @clock.call
-        killed = false
-        until child_dead?(backend)
+        killed = {}
+        loop do
+          remaining = live_pids(entry)
+          break if remaining.empty?
+
           elapsed = @clock.call - started
           break if elapsed >= TERM_DEADLINE
 
-          if !killed && elapsed >= TERM_GRACE
-            begin
-              @kill.call(pid, 'KILL')
-            rescue StandardError
-              nil
+          if elapsed >= TERM_GRACE
+            remaining.each do |pid|
+              next if killed[pid]
+
+              begin
+                @kill.call(pid, 'KILL')
+              rescue StandardError
+                nil
+              end
+              killed[pid] = true
             end
-            killed = true
           end
           @sleep.call(POLL_SECONDS)
         end
         reap_thread(backend)&.join(2)
         @mutex.synchronize { note(entry, 'exited') }
+        # Keep unreaped zombies in pids: the next start's VRAM gate can
+        # re-send KILL to a child that ignored TERM and KILL so far.
+        @mutex.synchronize { entry[:pids] = live_pids(entry) }
       end
 
       # Kill a child spawned during a failed reserve attempt (best-effort).
@@ -437,8 +476,81 @@ module Citri
           nil
         end
         @mutex.synchronize do
-          entry[:pid] = nil if entry && entry[:pid] == pid
+          if entry
+            entry[:pids] = Array(entry[:pids]).reject { |p| p == pid }
+            entry[:pid] = entry[:pids].last
+          end
         end
+      end
+
+      # pids tracked for `entry` that the reap probe still reports alive.
+      # No mutex: called with @mutex held, or from terminate's poll loop on
+      # the same entry.
+      def live_pids(entry)
+        Array(entry[:pids]).select { |pid| @reap.call(pid) != true }
+      end
+
+      # VRAM gate: before any spawn, wait until the probe reports used VRAM
+      # at or below @vram_max. No probe or no max configured -> no gating
+      # (feature off). Waits up to @vram_wait seconds, then re-sends KILL to
+      # still-alive tracked pids and fails `vram_busy` — never spawn into a
+      # full GPU (muse/qwen4 abort boot when free VRAM is short).
+      # Returns nil when clear to spawn; a result hash (vram_busy) otherwise.
+      def wait_vram_free(backend)
+        return nil unless @vram_probe && @vram_max
+
+        entry = @engines[backend]
+        started = nil
+        noted = false
+        loop do
+          used = begin
+            @vram_probe.call
+          rescue StandardError
+            nil
+          end
+          return nil if used.nil?
+          return nil if used && used <= @vram_max
+
+          @mutex.synchronize do
+            if entry && !noted
+              note(entry, 'vram_wait', detail: "used #{vram_mb(used)} MB")
+              noted = true
+            end
+          end
+
+          started ||= @clock.call
+          if @clock.call - started >= @vram_wait
+            # The stubborn child usually belongs to the PREVIOUS backend's
+            # entry (the switch case), so KILL every unreaped tracked pid.
+            all_pids = @mutex.synchronize do
+              @engines.values.flat_map { |e| Array(e[:pids]) }.uniq
+            end
+            all_pids.each do |pid|
+              next if @reap.call(pid) == true
+
+              begin
+                @kill.call(pid, 'KILL')
+              rescue StandardError
+                nil
+              end
+            end
+            @mutex.synchronize do
+              if entry
+                entry[:code] = 'vram_busy'
+                entry[:pids] = live_pids(entry)
+                transition(entry, 'failed', step: 'failed', detail: 'vram_busy')
+              end
+            end
+            return { ok: false, code: 'vram_busy',
+                     error: "GPU memory still in use after #{@vram_wait}s " \
+                            "(#{vram_mb(used)} MB > #{vram_mb(@vram_max)} MB)" }
+          end
+          @sleep.call(POLL_SECONDS)
+        end
+      end
+
+      def vram_mb(bytes)
+        (bytes / (1024 * 1024)).to_i
       end
 
       # Last LOG_TAIL_BYTES of the backend log, for engine_exited reports.
