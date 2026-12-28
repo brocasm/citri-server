@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scales vary within 256 weights, so the fast Q4_K recode raises RecodeError).
 - Switch progress: fine supervisor phases (`stopping`/`waiting_ready`/`restarting`), `/control/status` step journal + `log_tail` on failure, 1 s/5 s adaptive polling with `busy` held until stable, and the Engine control progress panel.
 - Settings default-engine select: choose the engine started at the next citri-server boot (or None) via `CITRI_AUTOUP_BACKENDS`; `/control/settings` now exposes `default_engine` + `catalog`, and settings errors surface the server error code.
+- Update progress: per-gem step journal in `/control/status` (`phase`/`journal`/`log_tail` on failure), 1 s polling with `busy` held until terminal, and the Info update progress panel.
 
 ### Changed
 - Control daemon plan now follows the discovered catalog (boot-time

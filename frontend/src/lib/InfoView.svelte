@@ -1,5 +1,8 @@
 <script>
-  import { EM_DASH, backendsView, hasUpdates, infoValue, updateBadge } from '#lib/derive.js';
+  import {
+    EM_DASH, backendsView, hasUpdates, infoValue, updateBadge,
+    updateStepLabel, updatePhaseLabel, fmtUptime, timeLabel
+  } from '#lib/derive.js';
 
   let { info = null, engine = null, controls = null } = $props();
 
@@ -18,6 +21,9 @@
       ? picked
       : (backends.activeIndex >= 0 ? rows[backends.activeIndex].name : (rows[0]?.name ?? null))
   );
+  const updateBlock = $derived(controls && controls.data ? controls.data.update : null);
+  const journal = $derived(Array.isArray(updateBlock?.journal) ? updateBlock.journal : []);
+  const logTail = $derived(typeof updateBlock?.log_tail === 'string' ? updateBlock.log_tail : '');
 </script>
 
 <section class="grid cards" aria-label="Info">
@@ -94,6 +100,22 @@
       </div>
     {/if}
     <p class="side-line" role="status" aria-live="polite">{controls ? controls.updateMessage : null}</p>
+    {#if updateBlock && (journal.length > 0 || logTail !== '')}
+      <section class="progress-panel" aria-label="Update progress">
+        <p class="progress-title">{updateBlock.phase === 'done' ? 'Update — restarting' : 'Update progress'}</p>
+        <p class="side-line num">Phase: {updatePhaseLabel(updateBlock.phase)} · {fmtUptime(updateBlock.phase_elapsed)}</p>
+        <ol class="progress-steps">
+          {#each journal as e (e.ts + e.step)}
+            <li class="num">
+              {timeLabel(e.ts)} {updateStepLabel(e.step)}{e.detail ? ` — ${e.detail}` : ''}
+            </li>
+          {/each}
+        </ol>
+        {#if updateBlock.phase === 'failed' && logTail !== ''}
+          <pre class="log-tail">{logTail}</pre>
+        {/if}
+      </section>
+    {/if}
   </div>
 </section>
 <p class="side-line">Update status is checked on the server (5-minute cache): gems and the dashboard against RubyGems; unknown when it cannot be verified. Update installs from RubyGems after verifying SHA-256, then restarts the service.</p>
