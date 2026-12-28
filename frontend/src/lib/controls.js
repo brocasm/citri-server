@@ -43,6 +43,16 @@ export function createControlsCore(options = {}) {
     return busy || isTransient(data?.backends) ? fastPollMs : pollMs;
   }
 
+  // 09-04: an update is still in flight on the server while the status
+  // carries a non-terminal update block; done/failed or an absent block
+  // (finished/restart wiped it) release the hold.
+  // ponytail: terminal set hardcoded here mirrors the server UPDATE_PHASES
+  // whitelist; move to derive.js only if a fourth phase ever appears.
+  function updateActive(update) {
+    return update !== null && typeof update === 'object'
+      && update.phase !== 'done' && update.phase !== 'failed';
+  }
+
   function armPoll() {
     clearPoll();
     if (stopped) return;
@@ -87,7 +97,10 @@ export function createControlsCore(options = {}) {
         error = null;
         daemonDown = false;
         updatedAt = now();
-        if (holding && !isTransient(data.backends)) {
+        if (
+          holding
+          && (pendingKind === 'update' ? !updateActive(data.update) : !isTransient(data.backends))
+        ) {
           holding = false;
           busy = false;
           pendingKind = null;
@@ -98,7 +111,10 @@ export function createControlsCore(options = {}) {
         if (stopped || inFlight !== controller) return; // superseded by stop
         error = 'control status unavailable';
         daemonDown = true;
-        if (pendingKind !== 'update') {
+        // daemonDown releases busy once the update hold is on (holding) —
+        // the update state is unknowable while the daemon is down — while
+        // the during-flight case keeps waiting for the POST verdict.
+        if (pendingKind !== 'update' || holding) {
           holding = false;
           busy = false;
           pendingKind = null;
@@ -173,6 +189,7 @@ export function createControlsCore(options = {}) {
         })
       )
       .then((response) => {
+        if (response && response.ok) holding = true; // busy held until the status update block is terminal
         updateMessage = response && response.ok
           ? 'Update installed — service restarting'
           : 'Update failed — see the service log';
@@ -183,8 +200,10 @@ export function createControlsCore(options = {}) {
         emit();
       })
       .finally(() => {
-        busy = false;
-        pendingKind = null;
+        if (!holding) {
+          busy = false;
+          pendingKind = null;
+        }
         emit();
         refresh();
       });
