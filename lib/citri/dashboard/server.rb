@@ -364,7 +364,12 @@ module Citri
                 (@update_state[:journal].is_a?(Array) ? @update_state[:journal] : []) +
                 [{ ts: now, step: 'failed', detail: code }]
               @update_state[:journal] = @update_state[:journal].last(UPDATE_JOURNAL_MAX)
-              @update_state[:log_tail] = log.byteslice(-UPDATE_LOG_TAIL_MAX..).scrub if log.is_a?(String)
+              # byteslice(-MAX..) returns nil for strings <= MAX (F1); only
+              # slice when actually over the bound (mirrors router.rb).
+              if log.is_a?(String)
+                tail = log.bytesize > UPDATE_LOG_TAIL_MAX ? log.byteslice(-UPDATE_LOG_TAIL_MAX..) : log
+                @update_state[:log_tail] = tail.scrub
+              end
             end
           end
           nil
@@ -385,7 +390,7 @@ module Citri
               e.is_a?(Hash) ? { 'ts' => e[:ts], 'step' => e[:step], 'detail' => e[:detail] } : nil
             end.compact
             if phase == 'failed' && state[:log_tail].is_a?(String) && !state[:log_tail].empty?
-              payload['log_tail'] = state[:log_tail].byteslice(-UPDATE_LOG_TAIL_MAX..).scrub
+              payload['log_tail'] = state[:log_tail] # already bounded + scrubbed at store time
             end
             payload
           end
