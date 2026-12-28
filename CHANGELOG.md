@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## v0.1.10 — 2026-12-27
 
 ### Added
+- HF25 Recorder `engine_lost`: closing the engine child with a request still
+  in flight now appends a visible `finish: 'engine_lost'` history entry
+  (zero usage, never fabricated) instead of dropping the request silently.
+- HF25 metrics/serving correlation: `/metrics` and `/control/status` expose
+  `metrics_backend` + `metrics_backend_mismatch` (metrics relayed from a
+  backend other than the mounted engine); the Live view notes the mismatch.
+- HF25 reject logging (citri-core): 400 `ArgumentError` rejections are now
+  `warn`-logged in engine logs (message carries prompt_tokens/context_size).
+
+### Added
 - Oracomputing Muse-Glimmer-1.5-30B-Ora (3.1bpw) backend: `examples/config_ora.ru`
   resolves the model, DFlash-2 drafter and INT4 vision projector through
   `Citri::HFCache` (download + resume on first start); discoverable as backend

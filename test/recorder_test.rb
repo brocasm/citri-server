@@ -781,4 +781,64 @@ class RecorderTest < Minitest::Test
     rec.record(:start, { id: 'x', prompt_tokens: 1 }) # must not raise after close
     assert_equal true, rec.closing?
   end
+
+  def test_close_with_active_request_appends_engine_lost_entry
+    engine = FakeEngine.new
+    mono = FakeClock.new(100.0)
+    wall = FakeClock.new(1766419200.0)
+    rec = Recorder.new(engine, monotonic_clock: -> { mono.call }, wall_clock: -> { wall.call })
+    engine.emit(:start, { id: ID_A, prompt_tokens: 1234, limit: 512 })
+    mono.advance(2.5)
+    rec.close
+
+    snap = rec.snapshot
+    assert_equal true, rec.closing?
+    assert_equal 'idle', snap[:live][:state]
+    assert_equal 1, snap[:requests_kept]
+    assert_equal 1, snap[:totals][:requests]
+    assert_equal 1234, snap[:totals][:prompt_tokens]
+    assert_equal 0, snap[:totals][:output_tokens]
+    entry = snap[:requests].first
+    assert_equal ID_A, entry[:id]
+    assert_equal 1766419200.0, entry[:time]
+    assert_equal 2.5, entry[:duration_s]
+    assert_equal 'engine_lost', entry[:finish]
+    assert_equal 'EngineLost', entry[:error_class]
+    assert_equal 1234, entry[:prompt_tokens]
+    assert_equal 0, entry[:cached_tokens]
+    assert_equal 0, entry[:output_tokens]
+    assert_equal 0.0, entry[:prompt_ms]
+    assert_equal 0.0, entry[:decode_ms]
+    assert_equal 0.0, entry[:prefill_tok_s]
+    assert_equal 0.0, entry[:decode_tok_s]
+    assert_equal 0, entry[:drafts_offered]
+    assert_equal 0, entry[:drafts_accepted]
+    assert_equal({ 'engine_lost' => 1 }, snap[:finish_counts])
+  end
+
+  def test_close_with_active_request_is_idempotent_and_preserves_prior_history
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
+                           timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
+    engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+    rec.close
+    rec.close
+
+    snap = rec.snapshot
+    assert_equal 2, snap[:requests_kept]
+    assert_equal 2, snap[:totals][:requests]
+    assert_equal 'engine_lost', snap[:requests].first[:finish]
+    assert_equal ID_B, snap[:requests].first[:id]
+    assert_equal 'stop', snap[:requests].last[:finish]
+    assert_equal({ 'engine_lost' => 1, 'stop' => 1 }, snap[:finish_counts])
+  end
+
+  def test_close_without_active_request_appends_no_entry
+    rec = Recorder.new(FakeEngine.new)
+    rec.close
+    assert_equal 0, rec.snapshot[:requests_kept]
+    assert_equal 0, rec.snapshot[:totals][:requests]
+  end
 end

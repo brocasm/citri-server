@@ -153,6 +153,9 @@
   {#if snapshot?.instance}
     <p class="side-line">Instance: {snapshot.instance.backend} · pid {fmtInt(snapshot.instance.pid)}</p>
   {/if}
+  {#if snapshot?.metrics_backend_mismatch}
+    <p class="side-line">Metrics from {snapshot.metrics_backend}, not the mounted engine</p>
+  {/if}
 </section>
 {/if}
 
