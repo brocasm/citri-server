@@ -720,4 +720,221 @@ class RouterSupervisorTest < Minitest::Test
   ensure
     sup&.shutdown!
   end
+
+  # 10-01: in-flight tracking (Wave 1).
+  def test_begin_end_request_track_in_flight_floored_at_zero_and_ignore_unknown_backend
+    @supervisor.begin_request('nope')
+    @supervisor.end_request('nope')
+    @supervisor.end_request('nope', cut: true)
+    @supervisor.note_live('nope', id: 'x', prompt_tokens: 1)
+
+    @supervisor.start('qwen4')
+    assert_equal 0, @supervisor.status('qwen4')[:in_flight]
+    @supervisor.begin_request('qwen4')
+    @supervisor.begin_request('qwen4')
+    assert_equal 2, @supervisor.status('qwen4')[:in_flight]
+    @supervisor.end_request('qwen4')
+    assert_equal 1, @supervisor.status('qwen4')[:in_flight]
+    @supervisor.end_request('qwen4')
+    @supervisor.end_request('qwen4') # over-decrement floors at zero
+    assert_equal 0, @supervisor.status('qwen4')[:in_flight]
+  end
+
+  def test_stop_with_in_flight_records_one_terminated_lost_event
+    @supervisor.start('qwen4')
+    before = @supervisor.status('qwen4')
+    @supervisor.begin_request('qwen4')
+    @supervisor.stop('qwen4')
+    st = @supervisor.status('qwen4')
+    assert_equal 1, st[:lost_total]
+    assert_equal 1, st[:lost].size
+    event = st[:lost].first
+    assert_kind_of Numeric, event[:at]
+    assert_equal 'qwen4', event[:backend]
+    assert_equal before[:pid], event[:pid]
+    assert_equal before[:port], event[:port]
+    assert_equal before[:started_at], event[:started_at]
+    assert_equal 1, event[:in_flight]
+    assert_equal 'terminated', event[:reason]
+    assert_nil event[:id]
+    assert_nil event[:prompt_tokens]
+    assert_equal before[:pid], st[:loss_pid]
+  end
+
+  def test_second_stop_or_terminate_does_not_double_count_loss
+    @supervisor.start('qwen4')
+    @supervisor.begin_request('qwen4')
+    @supervisor.stop('qwen4')
+    assert_equal 1, @supervisor.status('qwen4')[:lost_total]
+    assert_equal true, @supervisor.stop('qwen4')[:ok]
+    @supervisor.send(:terminate, 'qwen4', reason: 'terminated')
+    assert_equal 1, @supervisor.status('qwen4')[:lost_total]
+    assert_equal 1, @supervisor.status('qwen4')[:lost].size
+  end
+
+  def test_switch_and_restart_record_their_own_loss_reasons
+    @supervisor.start('qwen4')
+    @supervisor.begin_request('qwen4')
+    @supervisor.switch('muse')
+    st = @supervisor.status('qwen4')
+    assert_equal 1, st[:lost_total]
+    assert_equal 'switch', st[:lost].first[:reason]
+
+    @supervisor.begin_request('muse')
+    @supervisor.restart('muse')
+    st = @supervisor.status('muse')
+    assert_equal 1, st[:lost_total]
+    assert_equal 'restart', st[:lost].first[:reason]
+  end
+
+  def test_reaper_records_loss_only_when_in_flight
+    sup = make_supervisor(watch: true)
+    begin
+      sup.start('qwen4')
+      pid = sup.status('qwen4')[:pid]
+      sup.begin_request('qwen4')
+      gate = Queue.new
+      sup.sleep = lambda do |seconds|
+        gate.pop if seconds.is_a?(Integer)
+      end
+      @children[pid].kill('TERM')
+      st = wait_for(sup, 'qwen4', 'restarting after reaper death') { |s| s && s[:state] == 'restarting' }
+      assert_equal 1, st[:lost_total]
+      assert_equal 1, st[:lost].size
+      assert_equal 'engine_exited', st[:lost].first[:reason]
+      assert_equal pid, st[:lost].first[:pid]
+      assert_equal 1, st[:lost].first[:in_flight]
+      gate.push(true)
+    ensure
+      sup&.shutdown!
+    end
+
+    sup = make_supervisor(watch: true)
+    begin
+      sup.start('qwen4')
+      pid = sup.status('qwen4')[:pid]
+      gate = Queue.new
+      sup.sleep = lambda do |seconds|
+        gate.pop if seconds.is_a?(Integer)
+      end
+      @children[pid].kill('TERM')
+      st = wait_for(sup, 'qwen4', 'restarting after idle reaper death') { |s| s && s[:state] == 'restarting' }
+      assert_empty st[:lost]
+      assert_equal 0, st[:lost_total]
+      gate.push(true)
+    ensure
+      sup&.shutdown!
+    end
+  end
+
+  def test_end_request_cut_records_loss_once_for_dead_child_and_not_for_live_child
+    sup = make_supervisor(watch: true)
+    begin
+      sup.start('qwen4')
+      pid = sup.status('qwen4')[:pid]
+      sup.begin_request('qwen4')
+      @children[pid].alive = false
+      sup.end_request('qwen4', cut: true)
+      # Whichever path wins (cut or reaper), exactly one event, frozen at 1.
+      st = wait_for(sup, 'qwen4', 'single loss event') { |s| s && s[:lost_total].to_i >= 1 }
+      assert_equal 1, st[:lost_total]
+      assert_equal 1, st[:lost].size
+      assert_equal 'engine_exited', st[:lost].first[:reason]
+      assert_equal 1, st[:lost].first[:in_flight]
+      sleep 0.2 # let a trailing reaper pass run: still no duplicate
+      assert_equal 1, sup.status('qwen4')[:lost_total]
+    ensure
+      sup&.shutdown!
+    end
+
+    # Living child: a cut does not fabricate a loss.
+    @supervisor.start('muse')
+    @supervisor.begin_request('muse')
+    @supervisor.end_request('muse', cut: true)
+    st = @supervisor.status('muse')
+    assert_equal 0, st[:in_flight]
+    assert_empty st[:lost]
+    assert_equal 0, st[:lost_total]
+  end
+
+  def test_start_preserves_lost_and_lost_total_across_entry_rebuild
+    @supervisor.start('qwen4')
+    first_pid = @supervisor.status('qwen4')[:pid]
+    @supervisor.begin_request('qwen4')
+    @supervisor.stop('qwen4')
+    assert_equal 1, @supervisor.status('qwen4')[:lost_total]
+
+    @supervisor.start('qwen4')
+    st = @supervisor.status('qwen4')
+    assert_equal 1, st[:lost_total]
+    assert_equal 1, st[:lost].size
+    assert_equal first_pid, st[:lost].first[:pid]
+    assert_equal 0, st[:in_flight]
+    assert_nil st[:live]
+    assert_nil st[:loss_pid]
+
+    @supervisor.begin_request('qwen4')
+    @supervisor.stop('qwen4')
+    st = @supervisor.status('qwen4')
+    assert_equal 2, st[:lost_total]
+    assert_equal 2, st[:lost].size
+    refute_equal first_pid, st[:lost].last[:pid]
+  end
+
+  def test_note_live_freezes_id_and_prompt_tokens_into_loss_event_and_clears
+    @supervisor.start('qwen4')
+    @supervisor.note_live('qwen4', id: 'chatcmpl-x', prompt_tokens: 73_000)
+    assert_equal({ id: 'chatcmpl-x', prompt_tokens: 73_000 }, @supervisor.status('qwen4')[:live])
+    @supervisor.begin_request('qwen4')
+    @supervisor.stop('qwen4')
+    st = @supervisor.status('qwen4')
+    assert_equal 'chatcmpl-x', st[:lost].first[:id]
+    assert_equal 73_000, st[:lost].first[:prompt_tokens]
+    assert_nil st[:live], 'live is cleared after a loss'
+
+    @supervisor.start('qwen4')
+    @supervisor.begin_request('qwen4')
+    @supervisor.stop('qwen4')
+    event = @supervisor.status('qwen4')[:lost].last
+    assert_nil event[:id]
+    assert_nil event[:prompt_tokens]
+  end
+
+  def test_lost_ring_keeps_last_twenty_events_while_total_keeps_counting
+    pids = []
+    21.times do
+      @supervisor.start('qwen4')
+      pids << @supervisor.status('qwen4')[:pid]
+      @supervisor.begin_request('qwen4')
+      @supervisor.stop('qwen4')
+    end
+    st = @supervisor.status('qwen4')
+    assert_equal 21, st[:lost_total]
+    assert_equal 20, st[:lost].size
+    assert_equal pids.last(20), st[:lost].map { |e| e[:pid] }
+  end
+
+  def test_status_and_statuses_return_isolated_lost_and_live_copies
+    @supervisor.start('qwen4')
+    @supervisor.note_live('qwen4', id: 'chatcmpl-x', prompt_tokens: 73_000)
+    live_copy = @supervisor.status('qwen4')
+    live_copy[:live][:id] = 'corrupted'
+    assert_equal 'chatcmpl-x', @supervisor.status('qwen4')[:live][:id]
+
+    @supervisor.begin_request('qwen4')
+    @supervisor.stop('qwen4')
+    pid = @supervisor.status('qwen4')[:lost].first[:pid]
+
+    st = @supervisor.status('qwen4')
+    st[:lost][0][:pid] = 999_999
+    st[:lost] << { pid: 999_999 }
+    assert_equal pid, @supervisor.status('qwen4')[:lost].first[:pid]
+    assert_equal 1, @supervisor.status('qwen4')[:lost].size
+
+    all = @supervisor.statuses
+    all['qwen4'][:lost][0][:pid] = 999_999
+    all['qwen4'][:lost].clear
+    assert_equal pid, @supervisor.status('qwen4')[:lost].first[:pid]
+    assert_equal 1, @supervisor.status('qwen4')[:lost].size
+  end
 end
