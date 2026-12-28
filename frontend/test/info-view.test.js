@@ -56,6 +56,51 @@ test('+page.svelte passes controls to InfoView', () => {
   assert.match(page, /<InfoView[^>]*controls=\{controls\}/);
 });
 
+// --- 09-05: update progress panel (static source assertions, 08-05 precedent) ---
+
+test('09-05: InfoView imports the update progress helpers from derive.js', () => {
+  const importLine = view.match(/import\s*\{[^}]*\}\s*from\s*'#lib\/derive\.js'/) || '';
+  for (const name of ['updateStepLabel', 'updatePhaseLabel', 'fmtUptime', 'timeLabel', 'EM_DASH']) {
+    assert.ok(String(importLine).includes(name), `derive import line missing ${name}`);
+  }
+});
+
+test('09-05: InfoView derives the update block, journal and log tail from controls.data', () => {
+  assert.match(view, /const updateBlock = \$derived\(/);
+  assert.match(view, /controls\.data\.update/);
+  assert.match(view, /Array\.isArray\(updateBlock\?\.journal\)/);
+  assert.match(view, /typeof updateBlock\?\.log_tail === 'string'/);
+});
+
+test('09-05: InfoView renders the update progress panel inside the update card', () => {
+  for (const needle of [
+    '<section class="progress-panel" aria-label="Update progress">',
+    '<ol class="progress-steps">',
+    '{#each journal as e (e.ts + e.step)}',
+    'Update — restarting',
+    'updateBlock.phase === \'failed\'',
+    '<pre class="log-tail">{logTail}</pre>'
+  ]) {
+    assert.ok(view.includes(needle), `InfoView.svelte missing: ${needle}`);
+  }
+});
+
+test('09-05: panel is gated on a visible journal or log tail', () => {
+  const gate = view.match(/\{#if updateBlock && \(journal\.length > 0 \|\| logTail !== ''\)\}/);
+  assert.ok(gate, 'panel gate must require journal.length > 0 or a non-empty logTail');
+});
+
+test('09-05: the progress panel carries no aria-live', () => {
+  const start = view.indexOf('<section class="progress-panel"');
+  const end = view.indexOf('</section>', start);
+  assert.notEqual(start, -1, 'progress panel section not found');
+  const section = view.slice(start, end);
+  assert.ok(!section.includes('aria-live'), 'progress panel must not use aria-live');
+  // The existing updateMessage live region is untouched and stays outside the panel.
+  const beforePanel = view.slice(0, start);
+  assert.ok(beforePanel.includes('aria-live="polite"'), 'updateMessage aria-live must be preserved');
+});
+
 test('app.css defines the full-width update card', () => {
   assert.ok(css.includes('.card.update-card'), 'app.css missing .card.update-card');
 });
