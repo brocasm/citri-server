@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createLiveCore } from '../src/lib/live.js';
+import { createLiveCore, isSnapshot } from '../src/lib/live.js';
 
 // --- fakes ----------------------------------------------------------------
 
@@ -213,6 +213,32 @@ test('initial state is connecting; start opens SSE with default URLs', () => {
   assert.equal(FakeEventSource.instances[0].url, '/metrics/stream');
   assert.deepEqual(env.statusLog, ['connecting']);
   core.stop();
+});
+
+test('isSnapshot: enriched snapshot with instance/serving_backend/engine_state/lost accepted', () => {
+  assert.equal(isSnapshot(validSnapshot({
+    instance: { pid: 1234, backend: 'qwen4', started_at: 1766419200 },
+    serving_backend: 'qwen4',
+    engine_state: 'ready',
+    phase_since: 1766419200,
+    lost: { total: 1, events: [{ id: 'chatcmpl-aaaa', at: 1766419200, prompt_tokens: 10 }] }
+  })), true);
+});
+
+test('isSnapshot: degraded 200 snapshot (null live, empty engine fields) accepted', () => {
+  assert.equal(isSnapshot(validSnapshot({
+    engine: { model: null, max_context: null, images: null },
+    live: null, requests: [], requests_kept: 0,
+    totals: {}, stats: {}, finish_counts: {},
+    instance: null, serving_backend: null, engine_state: 'restarting',
+    phase_since: null, lost: { total: 0, events: [] }
+  })), true);
+});
+
+test('isSnapshot: snapshot without new fields still accepted; null engine rejected', () => {
+  assert.equal(isSnapshot(validSnapshot()), true);
+  assert.equal(isSnapshot(validSnapshot({ engine: null })), false);
+  assert.equal(isSnapshot(validSnapshot({ live: undefined })), false);
 });
 
 test('SSE snapshot event → status live, snapshot accepted with updatedAt + interval', async () => {

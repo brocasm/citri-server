@@ -6,8 +6,9 @@ import {
   fmt, fmtInt, fmtCount, agg, timeLabel, finishVariant, finishLabel,
   prefillInfo, prefillTiming, elapsedAnchor, decodeInfo, contextInfo, pct, totalsView, draftsView,
   finishCounts, statsRow, mapRequestRow, filterRequests, searchRequests,
+  engineStatus, lostRows,
   progressbarAttrs, phaseLabel, tweenDuration, ramInfo, updateBadge, infoValue, backendsView, hasUpdates, TRANSPORT_LABELS,
-  STATE_VARIANT, FINISH_VARIANT,
+  STATE_VARIANT, FINISH_VARIANT, FINISH_LABELS, ENGINE_STATUS_LABELS,
   ENGINE_STATE_VARIANT, engineState,
   ENGINE_PHASE_LABELS, enginePhaseLabel, ENGINE_STEP_LABELS, stepLabel,
   TRANSIENT_PHASES, isTransientPhase, isTransient,
@@ -110,6 +111,78 @@ test('finishVariant whitelist: error/rejected danger, disconnect warning, stop s
 test('finishLabel: lowercased string or —', () => {
   assert.equal(finishLabel('stop'), 'stop');
   assert.equal(finishLabel(null), EM_DASH);
+});
+
+// --- finish whitelists + engine_lost (10-03) ---
+
+test('FINISH_LABELS: frozen whitelist of exactly five finishes', () => {
+  assert.deepEqual(FINISH_LABELS, {
+    stop: 'stop', error: 'error', disconnect: 'disconnect',
+    rejected: 'rejected', engine_lost: 'engine lost'
+  });
+  assert.equal(Object.isFrozen(FINISH_LABELS), true);
+});
+
+test('finishLabel: whitelist only; unknown/toString/number/null/undefined → EM_DASH', () => {
+  assert.equal(finishLabel('engine_lost'), 'engine lost');
+  assert.equal(finishLabel('stop'), 'stop');
+  assert.equal(finishLabel('error'), 'error');
+  assert.equal(finishLabel('disconnect'), 'disconnect');
+  assert.equal(finishLabel('rejected'), 'rejected');
+  assert.equal(finishLabel('bogus'), EM_DASH);
+  assert.equal(finishLabel('toString'), EM_DASH);
+  assert.equal(finishLabel(42), EM_DASH);
+  assert.equal(finishLabel(null), EM_DASH);
+  assert.equal(finishLabel(undefined), EM_DASH);
+});
+
+test('FINISH_VARIANT.engine_lost is danger', () => {
+  assert.deepEqual(FINISH_VARIANT, {
+    stop: 'success', error: 'danger', rejected: 'danger',
+    disconnect: 'warning', engine_lost: 'danger'
+  });
+  assert.equal(finishVariant('engine_lost'), 'danger');
+  assert.equal(finishVariant('toString'), 'secondary');
+});
+
+test('ENGINE_STATUS_LABELS: frozen whitelist of exactly one entry', () => {
+  assert.deepEqual(ENGINE_STATUS_LABELS, { restarted: 'Engine restarted' });
+  assert.equal(Object.isFrozen(ENGINE_STATUS_LABELS), true);
+});
+
+test('engineStatus: precedence — engine_state, then lost.total, then phaseBadge fallback', () => {
+  const idleLive = { state: 'idle', busy: false, phase: null };
+  const prefillLive = { state: 'prefill', busy: true, phase: 'prefill' };
+  assert.deepEqual(engineStatus(null), { label: EM_DASH, variant: 'secondary', active: false });
+  assert.deepEqual(engineStatus({ engine_state: 'ready', live: idleLive }),
+    { label: 'idle', variant: 'success', active: false });
+  assert.deepEqual(engineStatus({ engine_state: 'ready', live: prefillLive }),
+    { label: 'prefill', variant: 'warning', active: false });
+  assert.deepEqual(engineStatus({ engine_state: 'ready', live: idleLive, lost: { total: 2 } }),
+    { label: 'Engine restarted', variant: 'warning', active: true });
+  assert.deepEqual(engineStatus({ engine_state: 'restarting', live: idleLive }),
+    { label: 'Restarting', variant: 'warning', active: true });
+  assert.deepEqual(engineStatus({ engine_state: 'failed', live: idleLive }),
+    { label: 'Failed', variant: 'danger', active: true });
+  assert.deepEqual(engineStatus({ engine_state: 'stopped', live: idleLive }),
+    { label: 'Stopped', variant: 'danger', active: true });
+  assert.deepEqual(engineStatus({ engine_state: 'starting', live: idleLive }),
+    { label: 'Starting', variant: 'warning', active: true });
+  assert.deepEqual(engineStatus({ engine_state: 'waiting_ready', live: idleLive }),
+    { label: 'Waiting for readiness', variant: 'warning', active: true });
+  assert.deepEqual(engineStatus({ engine_state: 'stopping', live: idleLive }),
+    { label: 'Stopping', variant: 'warning', active: true });
+  // unknown engine_state never leaks the raw string: fall back to phaseBadge
+  assert.deepEqual(engineStatus({ engine_state: 'weird', live: idleLive }),
+    { label: 'idle', variant: 'success', active: false });
+  // absent engine_state: today's behaviour
+  assert.deepEqual(engineStatus({ live: idleLive }),
+    { label: 'idle', variant: 'success', active: false });
+  // engine_state outranks a busy live; lost.total non-numeric is ignored
+  assert.deepEqual(engineStatus({ engine_state: 'restarting', live: prefillLive }),
+    { label: 'Restarting', variant: 'warning', active: true });
+  assert.deepEqual(engineStatus({ engine_state: 'ready', live: idleLive, lost: { total: '2' } }),
+    { label: 'idle', variant: 'success', active: false });
 });
 
 // --- prefill / decode / context ---
@@ -236,8 +309,61 @@ test('draftsView: accepted/offered + acceptance % only when offered > 0', () => 
 });
 
 test('finishCounts: missing keys → 0', () => {
-  assert.deepEqual(finishCounts({ stop: 2 }), { stop: 2, error: 0, disconnect: 0, rejected: 0 });
-  assert.deepEqual(finishCounts(null), { stop: 0, error: 0, disconnect: 0, rejected: 0 });
+  assert.deepEqual(finishCounts({ stop: 2 }), { stop: 2, error: 0, disconnect: 0, rejected: 0, engine_lost: 0 });
+  assert.deepEqual(finishCounts(null), { stop: 0, error: 0, disconnect: 0, rejected: 0, engine_lost: 0 });
+  assert.deepEqual(finishCounts(null, { total: 3 }), { stop: 0, error: 0, disconnect: 0, rejected: 0, engine_lost: 3 });
+  assert.deepEqual(finishCounts(null, null), { stop: 0, error: 0, disconnect: 0, rejected: 0, engine_lost: 0 });
+  assert.deepEqual(finishCounts({ stop: 1 }, { total: 2 }), { stop: 1, error: 0, disconnect: 0, rejected: 0, engine_lost: 2 });
+});
+
+// --- lostRows (10-03) ---
+
+test('lostRows: newest first, same shape as mapRequestRow, finish engine_lost', () => {
+  const epoch = new Date(2026, 0, 2, 13, 45, 5).getTime() / 1000;
+  const lost = { total: 2, events: [
+    { id: 'chatcmpl-aaaa111122223333', at: epoch, prompt_tokens: 73000 },
+    { id: null, at: epoch + 60, prompt_tokens: null }
+  ] };
+  const rows = lostRows(lost);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(Object.keys(rows[0]).sort(), Object.keys(mapRequestRow({})).sort());
+  assert.equal(rows[0].idShort, EM_DASH);
+  assert.equal(rows[0].idFull, EM_DASH);
+  assert.equal(rows[0].time, timeLabel(epoch + 60));
+  assert.equal(rows[0].prompt, EM_DASH);
+  assert.equal(rows[1].idShort, 'aaaa11112222');
+  assert.equal(rows[1].idFull, 'chatcmpl-aaaa111122223333');
+  assert.equal(rows[1].time, timeLabel(epoch));
+  assert.equal(rows[1].prompt, fmtCount(73000));
+  for (const row of rows) {
+    assert.equal(row.finish, 'engine lost');
+    assert.equal(row.finishVariant, 'danger');
+    assert.equal(row.cached, EM_DASH);
+    assert.equal(row.output, EM_DASH);
+    assert.equal(row.prefillTokS, EM_DASH);
+    assert.equal(row.decodeTokS, EM_DASH);
+    assert.equal(row.wall, EM_DASH);
+    assert.equal(row.errorClass, EM_DASH);
+  }
+});
+
+test('lostRows: null/absent/non-array events → []; non-object events filtered', () => {
+  assert.deepEqual(lostRows(null), []);
+  assert.deepEqual(lostRows(undefined), []);
+  assert.deepEqual(lostRows({ total: 1 }), []);
+  assert.deepEqual(lostRows({ events: 'nope' }), []);
+  assert.deepEqual(lostRows({ events: [null, 'x', 42] }), []);
+  const rows = lostRows({ events: [null, { id: 'chatcmpl-zzz999', at: 1, prompt_tokens: 5 }] });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].idShort, 'zzz999');
+});
+
+test('lostRows: filterRequests/searchRequests keep engine_lost rows by raw key', () => {
+  const lost = { total: 1, events: [{ id: 'chatcmpl-deadbeefcafe', at: 1766419200, prompt_tokens: 10 }] };
+  const rows = lostRows(lost);
+  assert.equal(filterRequests(rows, 'engine_lost').length, 1);
+  assert.equal(filterRequests(rows, 'stop').length, 0);
+  assert.equal(searchRequests(rows, 'DEADBEEF').length, 1);
 });
 
 // --- stats table rows ---
@@ -320,6 +446,29 @@ test('progressbarAttrs: connecting/idle/prefill/decode per PLAN §7', () => {
   assert.equal(dec.now, null, 'decode omits aria-valuenow (indeterminate)');
   assert.equal(dec.label, 'writing, 37 tokens, percentage unavailable');
   assert.equal(dec.valuetext, 'writing, 37 tokens, percentage unavailable');
+});
+
+test('progressbarAttrs: neutral phase label when engine not ready, existing behaviour otherwise', () => {
+  assert.deepEqual(progressbarAttrs(null, 'restarting'),
+    { min: '0', max: '100', now: null, label: 'Restarting', valuetext: 'Restarting' });
+  assert.deepEqual(progressbarAttrs({ state: 'idle', busy: false }, 'failed'),
+    { min: '0', max: '100', now: null, label: 'Failed', valuetext: 'Failed' });
+  assert.deepEqual(progressbarAttrs(null, null),
+    { min: '0', max: '100', now: '0', label: 'connecting', valuetext: null });
+  assert.deepEqual(progressbarAttrs({ state: 'idle', busy: false }, 'ready'),
+    { min: '0', max: '100', now: '0', label: 'idle 0%', valuetext: null });
+  const pre = progressbarAttrs(
+    { state: 'prefill', phase: 'prefill', busy: true, prompt_processed: 512, prompt_total: 2048, tok_s: 426.67 }, 'ready');
+  assert.equal(pre.now, '25');
+  assert.equal(pre.label, 'prefill 25%, 426.7 tok/s');
+  // unknown engine_state → existing behaviour
+  assert.deepEqual(progressbarAttrs(null, 'weird'),
+    { min: '0', max: '100', now: '0', label: 'connecting', valuetext: null });
+  // busy prefill is not overridden by a non-ready engine state
+  const busy = progressbarAttrs(
+    { state: 'prefill', phase: 'prefill', busy: true, prompt_processed: 512, prompt_total: 2048, tok_s: 426.67 }, 'restarting');
+  assert.equal(busy.now, '25');
+  assert.equal(busy.label, 'prefill 25%, 426.7 tok/s');
 });
 
 test('phaseLabel: whitelist map only', () => {
