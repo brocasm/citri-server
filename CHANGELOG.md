@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the Controls select lists the discovered backends.
 
 ### Fixed
+- Restart after dashboard update: the production serve path now installs a
+  terminating INT/TERM trap (`serve_thread` → `stop` + `exit!`) — the daemon
+  previously swallowed TERM (closing only its unix socket), leaving a live
+  ruby process with no HTTP listener, so systemd `Restart=always` never
+  fired after an update and even a manual `systemctl restart` hung until the
+  wedged process was force-killed.
 - Supervisor reaper polls the non-blocking `reap` probe (WNOHANG in production)
   instead of treating one `false` as child death — a live, still-loading engine
   was wrongly marked `engine_exited` ~0.5 s after spawn.
