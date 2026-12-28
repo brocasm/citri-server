@@ -16,7 +16,17 @@ export const STATE_VARIANT = Object.freeze({
 });
 
 export const FINISH_VARIANT = Object.freeze({
-  stop: 'success', error: 'danger', rejected: 'danger', disconnect: 'warning'
+  stop: 'success', error: 'danger', rejected: 'danger', disconnect: 'warning',
+  engine_lost: 'danger'
+});
+
+export const FINISH_LABELS = Object.freeze({
+  stop: 'stop', error: 'error', disconnect: 'disconnect',
+  rejected: 'rejected', engine_lost: 'engine lost'
+});
+
+export const ENGINE_STATUS_LABELS = Object.freeze({
+  restarted: 'Engine restarted'
 });
 
 export const TRANSPORT_LABELS = Object.freeze({
@@ -242,11 +252,11 @@ export function backendsView(info) {
 }
 
 export function finishVariant(finish) {
-  return FINISH_VARIANT[finish] || 'secondary';
+  return Object.hasOwn(FINISH_VARIANT, finish) ? FINISH_VARIANT[finish] : 'secondary';
 }
 
 export function finishLabel(finish) {
-  return typeof finish === 'string' && finish.length > 0 ? finish : EM_DASH;
+  return whitelistLabel(FINISH_LABELS, finish);
 }
 
 export function phaseLabel(phase) {
@@ -265,6 +275,23 @@ export function phaseBadge(live) {
 export function phaseVariant(live) {
   if (!live) return 'secondary';
   return live.busy ? 'warning' : 'success';
+}
+
+// Engine-loss status (10-03 §D): a non-ready engine_state wins, then a
+// positive lost.total; otherwise the phase badge is delegated unchanged.
+export function engineStatus(snapshot) {
+  const state = snapshot?.engine_state;
+  if (typeof state === 'string' && state.length > 0 && state !== 'ready') {
+    const label = enginePhaseLabel(state);
+    if (label !== EM_DASH) {
+      return { label, variant: (state === 'failed' || state === 'stopped') ? 'danger' : 'warning', active: true };
+    }
+  }
+  if (isNum(snapshot?.lost?.total) && snapshot.lost.total > 0) {
+    return { label: whitelistLabel(ENGINE_STATUS_LABELS, 'restarted'), variant: 'warning', active: true };
+  }
+  const live = snapshot?.live ?? null;
+  return { label: phaseBadge(live), variant: phaseVariant(live), active: false };
 }
 
 // --- live rows -------------------------------------------------------------
@@ -359,9 +386,12 @@ export function draftsView(totals) {
 }
 
 // finish_counts missing keys → 0 (the one sanctioned zero default).
-export function finishCounts(counts) {
+export function finishCounts(counts, lost) {
   const get = (k) => (counts && isNum(counts[k]) ? counts[k] : 0);
-  return { stop: get('stop'), error: get('error'), disconnect: get('disconnect'), rejected: get('rejected') };
+  return {
+    stop: get('stop'), error: get('error'), disconnect: get('disconnect'),
+    rejected: get('rejected'), engine_lost: (lost && isNum(lost.total)) ? lost.total : 0
+  };
 }
 
 // --- system RAM (snapshot.system; kB from /proc/meminfo + RSS) ------------
@@ -421,7 +451,8 @@ export function mapRequestRow(request) {
 
 export function filterRequests(requests, finish) {
   if (!finish || finish === 'all') return requests;
-  return requests.filter((r) => r.finish === finish);
+  const label = finishLabel(finish);
+  return requests.filter((r) => r.finish === finish || (label !== EM_DASH && r.finish === label));
 }
 
 export function searchRequests(requests, query) {
@@ -432,8 +463,13 @@ export function searchRequests(requests, query) {
 
 // --- progressbar a11y (PLAN §7; decode omits aria-valuenow: indeterminate) -
 
-export function progressbarAttrs(live) {
+export function progressbarAttrs(live, engineState = null) {
   const base = { min: '0', max: '100', now: null, label: EM_DASH, valuetext: null };
+  if ((!live || !live.busy) && typeof engineState === 'string' && engineState !== 'ready'
+      && enginePhaseLabel(engineState) !== EM_DASH) {
+    const label = enginePhaseLabel(engineState);
+    return { ...base, now: null, label, valuetext: label };
+  }
   if (!live) return { ...base, now: '0', label: 'connecting' };
   if (live.state === 'decode') {
     const dec = decodeInfo(live);
@@ -446,6 +482,15 @@ export function progressbarAttrs(live) {
     return { ...base, now: pre.pct === null ? '0' : String(pre.pct), label: `prefill ${pctText}%, ${tokS} tok/s` };
   }
   return { ...base, now: '0', label: 'idle 0%' };
+}
+
+// Lost-request rows: same shape as mapRequestRow (10-03 §D), newest first,
+// unknown fields → EM_DASH via mapRequestRow, never 0.
+export function lostRows(lost) {
+  const events = Array.isArray(lost?.events) ? lost.events : [];
+  return events.slice().reverse()
+    .filter((e) => e !== null && typeof e === 'object')
+    .map((e) => mapRequestRow({ id: e.id, time: e.at, finish: 'engine_lost', prompt_tokens: e.prompt_tokens }));
 }
 
 // --- tween ------------------------------------------------------------------
