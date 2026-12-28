@@ -1109,6 +1109,28 @@ class ServerDaemonTest < Minitest::Test
     end
   end
 
+  def test_update_journal_capped_at_20_ring_buffer
+    # 25 step emissions must leave only the last 20 journal entries (UPDATE_JOURNAL_MAX).
+    steps = (1..25).map { |n| ['citri', 'fetching', "step-#{n}"] }
+    updater = FakeUpdater.new(steps: steps)
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      journal = status['update']['journal']
+      assert_equal 20, journal.size, 'journal capped at UPDATE_JOURNAL_MAX'
+      # Seed `installing`, steps 1..6 and `ready` are the 7 oldest entries
+      # (FakeUpdater appends `ready` after `steps`); the last 20 are steps
+      # 7..25 plus the final `ready`.
+      assert_equal (7..25).map { |n| "step-#{n}" } + [nil],
+                   journal.map { |e| e['detail'] },
+                   'journal keeps the last 20 entries, in order'
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
   def test_second_update_resets_the_journal
     updater = FakeUpdater.new(steps: [['citri', 'fetching', nil]])
     daemon, thread, socket = update_daemon(updater: updater)
