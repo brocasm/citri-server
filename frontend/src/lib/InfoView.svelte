@@ -105,7 +105,7 @@
         <p class="progress-title">{updateBlock.phase === 'done' ? 'Update — restarting' : 'Update progress'}</p>
         <p class="side-line num">Phase: {updatePhaseLabel(updateBlock.phase)} · {fmtUptime(updateBlock.phase_elapsed)}</p>
         <ol class="progress-steps">
-          {#each journal as e (e.ts + e.step)}
+          {#each journal as e, i (e.ts + ':' + e.step + ':' + i)}
             <li class="num">
               {timeLabel(e.ts)} {updateStepLabel(e.step)}{e.detail ? ` — ${e.detail}` : ''}
             </li>

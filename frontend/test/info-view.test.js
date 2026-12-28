@@ -76,7 +76,7 @@ test('09-05: InfoView renders the update progress panel inside the update card',
   for (const needle of [
     '<section class="progress-panel" aria-label="Update progress">',
     '<ol class="progress-steps">',
-    '{#each journal as e (e.ts + e.step)}',
+    '{#each journal as e, i (e.ts + \':\' + e.step + \':\' + i)}',
     'Update — restarting',
     'updateBlock.phase === \'failed\'',
     '<pre class="log-tail">{logTail}</pre>'
