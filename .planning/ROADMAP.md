@@ -193,3 +193,38 @@ Décisions PO (2026-12-26) :
 
 Details: `.planning/notes/EXPLORE-default-engine-2026-12-26.md` (phase 7) ;
 diagnostic ci-dessus. Prêt pour `/gsd-discuss-phase` 8 après la phase 7.
+
+### Phase 9: Update — journal de progression + log_tail (Captured — explore 2026-12-28)
+
+PO direction (explore 2026-12-28) : la même visibilité que le switch
+(Phase 8) pour le processus d'update — progression, journal d'étapes
+horodaté, erreurs lisibles. Décisions PO :
+
+- **Async + polling** : le POST `update` reste synchrone (contrat `UPDATE_TIMEOUT`,
+  `@restart_pending` et restart inchangés) ; la progression devient visible
+  pendant le round-trip via `/control/status` (déjà pollé à 1 s tant que
+  `busy`) — pas d'async-isation du POST.
+- **`log_tail` stderr brut, borné 2048 o, échec seulement** (choix PM, PO
+  délégué) — même régime que le switch ; tension avec la règle
+  « pas de token/URL/chemin » à trancher en revue sécurité de la phase.
+- **Journal sur le Daemon** (`@update_state`, pas sur `Updater` — reconstruit
+  à chaque appel) ; `status_reply` expose un bloc `update` (`phase`,
+  `journal`, `log_tail`), reset au démarrage de `run_update`.
+
+- [ ] R-40: Journal d'étapes par gem — `Updater` émet des événements
+  (fetch/install/ready/failed) ; `Daemon` tient `@update_state` horodaté
+  (shape `{ts, step, detail}`) ; le tail stderr de `gem_install` est
+  conservé dans le hash de failure (`failed: {gem, code, log}`).
+- [ ] R-41: Bloc `update` dans `/control/status` — `status_reply` ajoute
+  `update: {phase, journal, log_tail}` (échec seulement, borné 2048 o,
+  UTF-8 safe, `nil`/absent hors échec) ; audit inchangé (codes uniquement).
+- [ ] R-42: Panneau de progression dans la `.update-card` de `InfoView` —
+  phase courante, durée écoulée, dernières étapes horodatées, `log_tail`
+  à l'échec ; `derive.js` whitelist de labels d'étapes ; verification
+  light/dark + busy/generating.
+- [ ] R-43: `controls.js` — `busy` maintenu jusqu'à l'état terminal du
+  bloc `update` (si besoin) ; tests `server_test` / `updater_test` /
+  frontend ; rebuild du bundle statique committé.
+
+Details: `.planning/notes/EXPLORE-update-log-tail-2026-12-28.md`.
+Prêt pour `/gsd-discuss-phase` 9.

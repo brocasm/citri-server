@@ -26,3 +26,20 @@
   plusieurs backends) ; helper CLI optionnel d'install de service (systemd OU
   openrc) pour lancer le contrôleur au boot ; cascade kill des enfants si le
   contrôleur down (pas de doublons fantômes).
+
+### Phase 9 — Update : journal de progression + log_tail (captured 2026-12-28, explore)
+
+- [ ] R-40: Journal d'étapes par gem — `Updater` émet des événements
+  (fetch/install/ready/failed) ; `Daemon` tient `@update_state` horodaté
+  (shape `{ts, step, detail}`) ; le tail stderr de `gem_install` est conservé
+  dans le hash de failure (`failed: {gem, code, log}`).
+- [ ] R-41: Bloc `update` dans `/control/status` — `status_reply` ajoute
+  `update: {phase, journal, log_tail}` (échec seulement, borné 2048 o,
+  UTF-8 safe, `nil`/absent hors échec) ; audit inchangé (codes uniquement).
+- [ ] R-42: Panneau de progression dans la `.update-card` de `InfoView` —
+  phase courante, durée écoulée, dernières étapes horodatées, `log_tail`
+  à l'échec ; `derive.js` whitelist de labels d'étapes ; verification
+  light/dark + busy/generating.
+- [ ] R-43: `controls.js` — `busy` maintenu jusqu'à l'état terminal du
+  bloc `update` (si besoin) ; tests `server_test` / `updater_test` / frontend ;
+  rebuild du bundle statique committé.

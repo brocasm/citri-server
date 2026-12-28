@@ -51,40 +51,49 @@ module Citri
       # Contract hash; never raises:
       #   success { ok: true, installed: [{gem:, version:}, ...] }
       #   failure { ok: false, installed: [...], failed: {gem:, code: ...} }
-      def update
+      def update(on_step: nil)
         installed = []
         current_gem = nil
         Dir.mktmpdir do |dir|
           (@gems || default_gems).uniq.each do |gem|
             current_gem = gem
+            emit_step(on_step, gem, 'fetching', nil)
             code, version, sha, bytes = fetch_gem(gem)
             unless code.nil?
+              emit_step(on_step, gem, 'failed', code)
               return { ok: false, installed: installed, failed: { gem: gem, code: code } }
             end
             unless Digest::SHA256.hexdigest(bytes).casecmp?(sha)
+              emit_step(on_step, gem, 'failed', 'checksum_mismatch')
               return { ok: false, installed: installed,
                        failed: { gem: gem, code: 'checksum_mismatch' } }
             end
 
             path = File.join(dir, "#{gem}-#{version}.gem")
+            emit_step(on_step, gem, 'verifying', nil)
             begin
               File.write(path, bytes)
               File.chmod(0o600, path)
-              ok, _err = @install.call(path)
+              emit_step(on_step, gem, 'installing', nil)
+              ok, err = @install.call(path)
             rescue StandardError
+              emit_step(on_step, gem, 'failed', 'install_failed')
               return { ok: false, installed: installed,
                        failed: { gem: gem, code: 'install_failed' } }
             end
             unless ok
+              emit_step(on_step, gem, 'failed', 'install_failed')
               return { ok: false, installed: installed,
-                       failed: { gem: gem, code: 'install_failed' } }
+                       failed: { gem: gem, code: 'install_failed', log: err } }
             end
             self.class.refresh_gem_cache
             installed << { gem: gem, version: version }
+            emit_step(on_step, gem, 'ready', nil)
           end
         end
         { ok: true, installed: installed }
       rescue StandardError
+        emit_step(on_step, current_gem, 'failed', 'metadata_failed')
         { ok: false, installed: installed, failed: { gem: current_gem, code: 'metadata_failed' } }
       end
 
@@ -150,6 +159,16 @@ module Citri
       end
 
       private
+
+      # Step-callback dispatch for the daemon journal: nil callback is a
+      # no-op; a raising callback must never break the never-raises contract.
+      def emit_step(on_step, gem, step, detail)
+        return unless on_step
+
+        on_step.call(gem, step, detail)
+      rescue StandardError
+        nil
+      end
 
       # Fetch one gem: metadata -> validated version/sha -> bytes (capped).
       # Returns [nil, version, sha, bytes] on success, or [code, nil, nil, nil]

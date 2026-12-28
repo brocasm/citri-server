@@ -39,6 +39,11 @@ module Citri
       # (the 2026-12-26 update_failed); the HTTP bridge must wait longer
       # than this, so its deadline is derived from this constant.
       UPDATE_TIMEOUT = 3860
+      # Update progress journal (phase 9): ring buffer, bounded failure tail,
+      # closed phase whitelist — daemon-side state, memory only.
+      UPDATE_JOURNAL_MAX = 20
+      UPDATE_LOG_TAIL_MAX = 2048
+      UPDATE_PHASES = %w[installing failed done].freeze
       # Supervisor codes are part of the daemon vocabulary (W3-T2): the
       # SupervisorRunner adapter carries them through on failed actions.
       CODES = %w[invalid_request invalid_action invalid_backend bad_token busy timeout
@@ -76,6 +81,8 @@ module Citri
           @restart_mutex = Mutex.new
           @mutex = Mutex.new
           @audit_mutex = Mutex.new
+          @update_mutex = Mutex.new
+          @update_state = nil
           @audit_recent = []
           @server = nil
           @running = false
@@ -251,10 +258,13 @@ module Citri
             state = runner_state(name)
             { 'backend' => name, 'state' => state, 'active' => state == 'active' }
           end
-          {
+          payload = {
             'ok' => true, 'action' => 'status', 'busy' => @mutex.locked?,
             'backends' => backends, 'recent' => recent_entries
           }
+          update = update_state_payload
+          payload['update'] = update unless update.nil?
+          payload
         end
 
         def runner_state(backend)
@@ -278,13 +288,18 @@ module Citri
         # No token, URL or path in audit/reply; the installed list is never audited.
         def run_update(req)
           started = monotonic_ms
+          reset_update_state
           result = begin
-            ActionGuard.call(UPDATE_TIMEOUT, nil) { (@updater || Updater.new).update }
+            ActionGuard.call(UPDATE_TIMEOUT, nil) do
+              on_step = ->(gem, step, detail) { note_update_step(gem, step, detail) }
+              (@updater || Updater.new).update(on_step: on_step)
+            end
           rescue ActionGuard::TimedOut
             raise TimeoutError
           end
           duration = monotonic_ms - started
           if result.is_a?(Hash) && result[:ok]
+            close_update_state(ok: true)
             @restart_mutex.synchronize { @restart_pending = true }
             audit(req, 'ok', token_ok: true, duration_ms: duration)
             return { 'ok' => true, 'action' => 'update', 'restart' => true,
@@ -294,15 +309,91 @@ module Citri
           failed = result.is_a?(Hash) ? result[:failed] : nil
           gem = failed.is_a?(Hash) ? failed[:gem] : nil
           code = failed.is_a?(Hash) ? failed[:code] : 'update_failed'
+          log = failed.is_a?(Hash) ? failed[:log] : nil
+          close_update_state(ok: false, code: code, log: log)
           error = "#{gem}: #{code}"
           audit(req, 'update_failed', token_ok: true, duration_ms: duration, error: trunc(error))
           error_reply(req, 'update_failed', error: "update failed: #{gem} (#{code})")
         rescue TimeoutError
+          close_update_state(ok: false, code: 'timeout')
           audit(req, 'timeout', token_ok: true, duration_ms: monotonic_ms - started)
           error_reply(req, 'timeout')
         rescue StandardError => e
+          close_update_state(ok: false, code: 'update_failed')
           audit(req, 'update_failed', token_ok: true, error: trunc(e.message))
           error_reply(req, 'update_failed', error: e.message[0, 200])
+        end
+
+        # Update journal (phase 9, decision 1): all helpers run under
+        # @update_mutex — the busy lock (@mutex) is a different mutex, so
+        # status stays readable while run_update holds it.
+        def reset_update_state
+          @update_mutex.synchronize do
+            now = Time.now.to_i
+            @update_state = { phase: 'installing', phase_since: now,
+                              journal: [{ ts: now, step: 'installing', detail: nil }] }
+          end
+        end
+
+        # Callback from the Updater: never raises, even if the daemon side
+        # misbehaves — the update must not die on journaling.
+        def note_update_step(gem, step, detail)
+          @update_mutex.synchronize do
+            return nil if @update_state.nil?
+            item = { ts: Time.now.to_i, step: step.to_s,
+                     detail: detail.is_a?(String) ? detail[0, 64] : nil }
+            old = @update_state[:journal].is_a?(Array) ? @update_state[:journal] : []
+            @update_state[:journal] = (old + [item]).last(UPDATE_JOURNAL_MAX)
+          end
+          nil
+        rescue StandardError
+          nil
+        end
+
+        def close_update_state(ok:, code: nil, log: nil)
+          @update_mutex.synchronize do
+            return nil if @update_state.nil?
+            now = Time.now.to_i
+            if ok
+              @update_state[:phase] = 'done'
+              @update_state[:phase_since] = now
+            else
+              @update_state[:phase] = 'failed'
+              @update_state[:phase_since] = now
+              @update_state[:journal] =
+                (@update_state[:journal].is_a?(Array) ? @update_state[:journal] : []) +
+                [{ ts: now, step: 'failed', detail: code }]
+              @update_state[:journal] = @update_state[:journal].last(UPDATE_JOURNAL_MAX)
+              # byteslice(-MAX..) returns nil for strings <= MAX (F1); only
+              # slice when actually over the bound (mirrors router.rb).
+              if log.is_a?(String)
+                tail = log.bytesize > UPDATE_LOG_TAIL_MAX ? log.byteslice(-UPDATE_LOG_TAIL_MAX..) : log
+                @update_state[:log_tail] = tail.scrub
+              end
+            end
+          end
+          nil
+        end
+
+        # Payload copy with string keys; nil when no update ran yet (key
+        # stays absent from the status payload — byte-identical outside updates).
+        def update_state_payload
+          @update_mutex.synchronize do
+            return nil if @update_state.nil?
+            state = @update_state
+            phase = state[:phase].is_a?(String) && UPDATE_PHASES.include?(state[:phase]) ? state[:phase] : nil
+            payload = {}
+            payload['phase'] = phase if phase
+            payload['phase_since'] = state[:phase_since] if state[:phase_since].is_a?(Numeric)
+            payload['phase_elapsed'] = [Time.now.to_i - state[:phase_since], 0].max if state[:phase_since].is_a?(Numeric)
+            payload['journal'] = Array(state[:journal]).map do |e|
+              e.is_a?(Hash) ? { 'ts' => e[:ts], 'step' => e[:step], 'detail' => e[:detail] } : nil
+            end.compact
+            if phase == 'failed' && state[:log_tail].is_a?(String) && !state[:log_tail].empty?
+              payload['log_tail'] = state[:log_tail] # already bounded + scrubbed at store time
+            end
+            payload
+          end
         end
 
         # After a successful reply is on the wire, fire on_restart exactly once
