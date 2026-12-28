@@ -169,38 +169,38 @@ module Citri
         @mutex.synchronize { @engines.transform_values { |entry| copy_entry(entry) } }
       end
 
-       # In-flight brackets: a routed request increments, its completion
-       # decrements (floored at zero). Best-effort, never raises on an
-       # unknown backend.
-       def begin_request(backend)
-         @mutex.synchronize do
-           entry = @engines[backend]
-           entry[:in_flight] = entry[:in_flight].to_i + 1 if entry
-         end
-       end
+      # In-flight brackets: a routed request increments, its completion
+      # decrements (floored at zero). Best-effort, never raises on an
+      # unknown backend.
+      def begin_request(backend)
+        @mutex.synchronize do
+          entry = @engines[backend]
+          entry[:in_flight] = entry[:in_flight].to_i + 1 if entry
+        end
+      end
 
-       # `cut:` marks a forward that failed (5xx/exception) so a dead child
-       # is recorded as a loss before the decrement, via record_loss.
-       def end_request(backend, cut: false)
-         @mutex.synchronize do
-           entry = @engines[backend]
-           next unless entry
+      # `cut:` marks a forward that failed (5xx/exception) so a dead child
+      # is recorded as a loss before the decrement, via record_loss.
+      def end_request(backend, cut: false)
+        @mutex.synchronize do
+          entry = @engines[backend]
+          next unless entry
 
-           if cut && entry[:state] == 'ready' && entry[:pid] && dead?(entry[:pid])
-             record_loss(backend, entry, reason: 'engine_exited')
-           end
-           entry[:in_flight] = [entry[:in_flight].to_i - 1, 0].max
-         end
-       end
+          if cut && entry[:state] == 'ready' && entry[:pid] && dead?(entry[:pid])
+            record_loss(backend, entry, reason: 'engine_exited')
+          end
+          entry[:in_flight] = [entry[:in_flight].to_i - 1, 0].max
+        end
+      end
 
-       # Last observed live identity for this instance (id/prompt_tokens),
-       # frozen into the next loss event. Unknown backend is a no-op.
-       def note_live(backend, id: nil, prompt_tokens: nil)
-         @mutex.synchronize do
-           entry = @engines[backend]
-           entry[:live] = { id: id.to_s[0, 256], prompt_tokens: (prompt_tokens.is_a?(Numeric) ? prompt_tokens : nil) } if entry
-         end
-       end
+      # Last observed live identity for this instance (id/prompt_tokens),
+      # frozen into the next loss event. Unknown backend is a no-op.
+      def note_live(backend, id: nil, prompt_tokens: nil)
+        @mutex.synchronize do
+          entry = @engines[backend]
+          entry[:live] = { id: id && id.to_s[0, 256], prompt_tokens: (prompt_tokens.is_a?(Numeric) ? prompt_tokens : nil) } if entry
+        end
+      end
 
       # HF15: count one completion request routed to `backend` (router calls
       # this at forward time — honest "requests routed to this backend").

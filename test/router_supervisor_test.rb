@@ -916,6 +916,17 @@ class RouterSupervisorTest < Minitest::Test
     assert_nil @supervisor.status('qwen4')[:live][:prompt_tokens]
   end
 
+  # 10-REVIEW M-1: unknown id stays nil (never ""), present id is kept, capped at 256.
+  def test_note_live_absent_id_stays_nil_and_present_id_kept
+    @supervisor.start('qwen4')
+    @supervisor.note_live('qwen4', prompt_tokens: 42)
+    assert_nil @supervisor.status('qwen4')[:live][:id]
+    assert_equal 42, @supervisor.status('qwen4')[:live][:prompt_tokens]
+
+    @supervisor.note_live('qwen4', id: 'x' * 300, prompt_tokens: 42)
+    assert_equal 'x' * 256, @supervisor.status('qwen4')[:live][:id]
+  end
+
   def test_lost_ring_keeps_last_twenty_events_while_total_keeps_counting
     pids = []
     21.times do
