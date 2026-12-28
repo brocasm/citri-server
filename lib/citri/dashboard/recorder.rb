@@ -112,8 +112,19 @@ module Citri
 
       # Shutdown handshake: sets the closing flag and wakes every blocked
       # #wait (and every SSE body loop checking #closing?). Idempotent.
+      # An in-flight request never gets its :finish (the child is going
+      # away), so close flushes it as an `engine_lost` history entry instead
+      # of dropping it silently. shortcut: only the INT/TERM shutdown hook
+      # reaches this (a SIGKILL loses the Recorder anyway); persist upstream
+      # when the engine exposes a drain/shutdown event.
       def close
-        @lock.synchronize { @closing = true; @cv.broadcast }
+        @lock.synchronize do
+          unless @closing
+            @closing = true
+            handle_engine_lost if @active
+          end
+          @cv.broadcast
+        end
       end
 
       def closing?
@@ -298,6 +309,34 @@ module Citri
         @totals[:decode_ms] += entry[:decode_ms]
         @totals[:drafts_offered] += entry[:drafts_offered]
         @totals[:drafts_accepted] += entry[:drafts_accepted]
+        @last_prompt_tokens = entry[:prompt_tokens]
+        @active = nil
+      end
+
+      # The in-flight request at shutdown: a zero-usage history entry so the
+      # requests table and totals count it instead of losing it. No usage was
+      # ever observed, so every usage-derived field is 0/nil — never fabricated.
+      def handle_engine_lost
+        active = @active
+        return unless active
+
+        entry = {
+          id: active[:id], time: active[:wall_time],
+          duration_s: (@monotonic_clock.call - active[:started_at]).round(3),
+          finish: 'engine_lost',
+          prompt_tokens: active[:prompt_tokens], cached_tokens: 0, output_tokens: 0,
+          prompt_ms: 0.0, decode_ms: 0.0,
+          prefill_tok_s: 0.0, decode_tok_s: 0.0,
+          error_class: 'EngineLost',
+          drafts_offered: 0, drafts_accepted: 0,
+          cache_key: active[:cache_key], conversation_id: active[:conversation_id],
+          cache_session: active[:park], cache_cause: nil
+        }
+
+        @history << entry
+        @history.shift while @history.size > @history_limit
+        @totals[:requests] += 1
+        @totals[:prompt_tokens] += entry[:prompt_tokens]
         @last_prompt_tokens = entry[:prompt_tokens]
         @active = nil
       end

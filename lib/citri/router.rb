@@ -128,6 +128,9 @@ module Citri
           reply = enrich_status(reply)
           reply = reply.merge('queued' => @queued) if reply.is_a?(Hash)
           reply = reply.merge('publisher_reachable' => publisher_reachable?) if reply.is_a?(Hash)
+          reply = reply.merge('metrics_backend' => metrics_backend,
+                              'serving_backend' => serving_backend,
+                              'metrics_backend_mismatch' => metrics_backend_mismatch?) if reply.is_a?(Hash)
         else # /control/action
           return [405, { 'content-type' => 'text/plain', 'allow' => 'POST' }, ["Method Not Allowed\n"]] unless
             env['REQUEST_METHOD'].to_s == 'POST'
@@ -485,6 +488,25 @@ module Citri
         serving&.first
       end
 
+      # /metrics source backend: `serving` (last routed ready, else mounted).
+      # `serving_backend` is the same read, so both always agree — the mismatch
+      # flag is the signal, not a second lookup: it says the relayed counters
+      # come from a backend that is not the mounted (default) engine.
+      def metrics_backend
+        serving&.first
+      end
+
+      def metrics_backend_mismatch?
+        metrics_backend != mounted_backend
+      end
+
+      def mounted_backend
+        pair = @supervisor.mounted
+        pair.is_a?(Array) ? pair.first : nil
+      rescue StandardError
+        nil
+      end
+
       # Additive snapshot projection (10-02 §A): instance only on a
       # ready+port match with the relayed port; lost from the supervisor.
       def metrics_overlay(backend, port)
@@ -496,6 +518,8 @@ module Citri
         {
           'instance' => instance,
           'serving_backend' => serving_backend,
+          'metrics_backend' => backend,
+          'metrics_backend_mismatch' => metrics_backend_mismatch?,
           'engine_state' => info && SUPERVISOR_PHASES.include?(info[:state]) ? info[:state] : nil,
           'phase_since' => info && info[:phase_since].is_a?(Numeric) ? info[:phase_since] : nil,
           'lost' => lost_payload(backend)
@@ -555,6 +579,8 @@ module Citri
           'finish_counts' => {},
           'instance' => nil,
           'serving_backend' => nil,
+          'metrics_backend' => nil,
+          'metrics_backend_mismatch' => false,
           'engine_state' => info && SUPERVISOR_PHASES.include?(info[:state]) ? info[:state] : nil,
           'phase_since' => info && info[:phase_since].is_a?(Numeric) ? info[:phase_since] : nil,
           'lost' => focus ? lost_payload(focus) : { 'total' => 0, 'events' => [] }

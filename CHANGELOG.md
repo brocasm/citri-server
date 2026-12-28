@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
+- HF25 Recorder `engine_lost`: closing the engine child with a request still
+  in flight now appends a visible `finish: 'engine_lost'` history entry
+  (zero usage, never fabricated) instead of dropping the request silently.
+- HF25 metrics/serving correlation: `/metrics` and `/control/status` expose
+  `metrics_backend` + `metrics_backend_mismatch` (metrics relayed from a
+  backend other than the mounted engine); the Live view notes the mismatch.
+- HF25 reject logging (citri-core): 400 `ArgumentError` rejections are now
+  `warn`-logged in engine logs (message carries prompt_tokens/context_size).
+
+### Added
 - Oracomputing Muse-Glimmer-1.5-30B-Ora (3.1bpw) backend: `examples/config_ora.ru`
   resolves the model, DFlash-2 drafter and INT4 vision projector through
   `Citri::HFCache` (download + resume on first start); discoverable as backend
@@ -26,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the Controls select lists the discovered backends.
 
 ### Fixed
+- Restart after dashboard update: the production serve path now installs a
+  terminating INT/TERM trap (`serve_thread` → `stop` + `exit!`) — the daemon
+  previously swallowed TERM (closing only its unix socket), leaving a live
+  ruby process with no HTTP listener, so systemd `Restart=always` never
+  fired after an update and even a manual `systemctl restart` hung until the
+  wedged process was force-killed.
 - Supervisor reaper polls the non-blocking `reap` probe (WNOHANG in production)
   instead of treating one `false` as child death — a live, still-loading engine
   was wrongly marked `engine_exited` ~0.5 s after spawn.
