@@ -15,6 +15,15 @@
   // HF17: router queued counter (approximation — real queue is engine-side).
   // Card only when the data is present.
   const queuedValue = $derived(finite(queued) ? queued : null);
+  // phantom-requests fix: @queued counts router in-flight completions — it
+  // INCLUDES the request being processed (the WIP card), and the engine queue
+  // behind the single SLOT is invisible upstream (citri-core). Correlate so a
+  // queue jam is explained instead of read as a stuck WIP. shortcut: the
+  // engine-slot wait is derived (queued - busy), not measured; upgrade when
+  // upstream exposes `queued` on /slots (.planning/upstream-queue-issue.md).
+  const queuedExtra = $derived(
+    queuedValue !== null && queuedValue > (live?.busy ? 1 : 0) ? queuedValue - (live?.busy ? 1 : 0) : 0
+  );
 
   const live = $derived(snapshot ? snapshot.live : null);
   const engine = $derived(snapshot ? snapshot.engine : null);
@@ -127,7 +136,7 @@
     <div class="card">
       <div class="label">Queued</div>
       <div class="value num">{fmtInt(queuedValue)} <small>pending</small></div>
-      <p class="side-line">router approximation (engine queue is upstream)</p>
+      <p class="side-line">in flight at the router — includes the request being processed; engine queue is invisible upstream</p>
     </div>
   {/if}
 </section>
@@ -144,6 +153,9 @@
   {#if snapshot?.instance}
     <p class="side-line">Instance: {snapshot.instance.backend} · pid {fmtInt(snapshot.instance.pid)}</p>
   {/if}
+  {#if snapshot?.metrics_backend_mismatch}
+    <p class="side-line">Metrics from {snapshot.metrics_backend}, not the mounted engine</p>
+  {/if}
 </section>
 {/if}
 
@@ -151,6 +163,9 @@
   <div class="card">
     <div class="wip-head">
       <h2>Work in progress</h2>
+      {#if queuedExtra > 0}
+        <p class="side-line num">{fmtInt(queuedValue)} in flight at the router · {fmtInt(queuedExtra)} waiting for the engine slot</p>
+      {/if}
       <div class="drops-control">
         <Switch.Root
           id="drops-switch"
