@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Engine-loss visibility: supervisor `lost` tracking, `/metrics` snapshot overlay (`instance`/`serving_backend`/`engine_state`/`lost`) with degraded 200, LiveView engine-status trace card and `engine_lost` filter in RequestsView.
 
 ### Changed
+- WIP header: the text "x in flight at the router" is replaced by one lemon
+  drop per request waiting for the engine slot (`queuedExtra`), and
+  `queuedExtra` is clamped to a non-negative integer.
 - Control daemon plan now follows the discovered catalog (boot-time
   `Catalog.discover` injected into the daemon): any discovered backend —
   e.g. `ora` — is reportable via `/control/status` and controllable via
