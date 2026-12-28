@@ -198,7 +198,7 @@ module Citri
        def note_live(backend, id: nil, prompt_tokens: nil)
          @mutex.synchronize do
            entry = @engines[backend]
-           entry[:live] = { id: id, prompt_tokens: prompt_tokens } if entry
+           entry[:live] = { id: id.to_s[0, 256], prompt_tokens: (prompt_tokens.is_a?(Numeric) ? prompt_tokens : nil) } if entry
          end
        end
 
