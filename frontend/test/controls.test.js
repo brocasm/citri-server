@@ -631,6 +631,7 @@ test('update() POSTs {action:update, confirm:true} with JSON content type and se
   assert.equal(core.state.pendingKind, 'update');
   assert.equal(core.state.updateMessage, null);
   await p;
+  await tick(); // release rides the confirmation refresh (09-04)
   const post = fetcher.calls.find((c) => c.url === '/control/action');
   assert.ok(post, 'a POST to /control/action was sent');
   assert.equal(post.init.method, 'POST');
@@ -712,6 +713,135 @@ function makeCore(fetcher, clock) {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+// --- 09-04: update() busy held until the status update block is terminal -----
+
+test('update(): busy held while status shows a non-terminal update block; released on done', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [
+      { backends: [] }, // start poll
+      { backends: [], update: { phase: 'installing' } }, // confirmation refresh after POST
+      { backends: [], update: { phase: 'done' } } // next 1 s poll
+    ]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.update();
+  await tick();
+  assert.equal(core.state.busy, true, 'busy held while the update block is not terminal');
+  assert.equal(core.state.pendingKind, 'update');
+  assert.equal(core.state.updateMessage, 'Update installed — service restarting');
+  clock.advance(1000); // 1 s poll → terminal done
+  await tick();
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.pendingKind, null);
+  core.stop();
+});
+
+test('update(): busy released when the confirmation status has no update block (restart wiped it)', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [
+      { backends: [] },
+      { backends: [] } // no update key
+    ]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.update();
+  await tick();
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.pendingKind, null);
+  core.stop();
+});
+
+test('update(): busy released on terminal failed phase (log_tail present)', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [
+      { backends: [] },
+      { backends: [], update: { phase: 'failed', log_tail: 'gem install stderr' } }
+    ]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.update();
+  await tick();
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.pendingKind, null);
+  core.stop();
+});
+
+test('update(): 1 s cadence while held, 5 s after release', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [
+      { backends: [] },
+      { backends: [], update: { phase: 'installing' } },
+      { backends: [], update: { phase: 'done' } }
+    ]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.update();
+  await tick(); // held; next poll armed at 1000 ms
+  assert.equal(core.state.busy, true);
+  const afterHold = fetcher.calls.length;
+  clock.advance(1000);
+  await tick();
+  assert.ok(fetcher.calls.length > afterHold, 'poll fires at 1000 ms while held');
+  assert.equal(core.state.busy, false, 'done released the hold');
+  const afterRelease = fetcher.calls.length;
+  clock.advance(1000);
+  await tick();
+  assert.equal(fetcher.calls.length, afterRelease, 'no poll at 1000 ms after release');
+  clock.advance(4000);
+  await tick();
+  assert.equal(fetcher.calls.length, afterRelease + 1, 'poll at 5000 ms after release');
+  core.stop();
+});
+
+test('update(): status refresh failing while held releases busy and sets daemonDown', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [
+      { backends: [] },
+      new Error('down')
+    ]
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.update();
+  await tick();
+  assert.equal(core.state.daemonDown, true);
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.pendingKind, null);
+  core.stop();
+});
+
+test('update(): non-2xx POST releases busy immediately even when status shows an update block', async () => {
+  const fetcher = seqFetcher({
+    statusBodies: [{ backends: [], update: { phase: 'installing' } }],
+    actionResponse: { ok: false, status: 500, json: () => Promise.resolve({}) }
+  });
+  const clock = fakeClock();
+  const core = makeCore(fetcher, clock);
+  core.start();
+  await tick();
+  await core.update();
+  await tick();
+  assert.equal(core.state.updateMessage, 'Update failed — see the service log');
+  assert.equal(core.state.busy, false);
+  assert.equal(core.state.pendingKind, null);
+  assert.equal(core.state.error, null);
+  core.stop();
+});
 
 test('cadence: stable status polls at 5000 ms', async () => {
   const fetcher = seqFetcher({ statusBodies: [{ backends: [] }] });
