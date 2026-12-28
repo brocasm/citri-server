@@ -124,7 +124,9 @@ class UpdaterTest < Minitest::Test
                            [false, 'permission denied']
                          end).update
     assert_equal false, result[:ok]
-    assert_equal({ gem: 'citri-server', code: 'install_failed' }, result[:failed])
+    # Task 09-01: install-not-ok now carries the gem_install stderr tail.
+    assert_equal({ gem: 'citri-server', code: 'install_failed', log: 'permission denied' },
+                 result[:failed])
     assert_equal [], result[:installed]
     assert_equal 1, installs.size, 'no further gems attempted after the failure'
   end
@@ -188,6 +190,99 @@ class UpdaterTest < Minitest::Test
     assert_equal false, result[:ok]
     assert_equal [{ gem: 'citri-server', version: '0.2.1' }], result[:installed]
     assert_equal({ gem: 'citri', code: 'metadata_failed' }, result[:failed])
+  end
+
+  # --- Task 09-01: on_step step callback + failed[:log] stderr capture ---
+
+  # Run one update with a collecting on_step callback; returns [result, steps]
+  # where each step is [gem, step, detail].
+  def run_update_with_steps(gems:, http:, install:)
+    steps = []
+    result = Updater.new(gems: gems, config_dir: false, http_get: http, install: install)
+                   .update(on_step: ->(gem, step, detail) { steps << [gem, step, detail] })
+    [result, steps]
+  end
+
+  def test_on_step_single_gem_success_order
+    http, _ = fake_http('citri-server' => ok_meta)
+    result, steps = run_update_with_steps(gems: %w[citri-server], http: http,
+                                          install: ->(_path) { [true, ''] })
+    assert_equal({ ok: true, installed: [{ gem: 'citri-server', version: '0.2.1' }] }, result)
+    assert_equal [['citri-server', 'fetching', nil], ['citri-server', 'verifying', nil],
+                  ['citri-server', 'installing', nil], ['citri-server', 'ready', nil]], steps
+  end
+
+  def test_on_step_two_gems_first_ok_second_install_fails
+    http, _ = fake_http({ 'citri-server' => ok_meta, 'citri' => ok_meta })
+    installs = 0
+    install = lambda do |_path|
+      installs += 1
+      installs == 2 ? [false, 'boom'] : [true, '']
+    end
+    result, steps = run_update_with_steps(gems: %w[citri-server citri], http: http, install: install)
+    assert_equal false, result[:ok]
+    assert_equal [{ gem: 'citri-server', version: '0.2.1' }], result[:installed]
+    assert_equal [['citri-server', 'fetching', nil], ['citri-server', 'verifying', nil],
+                  ['citri-server', 'installing', nil], ['citri-server', 'ready', nil],
+                  ['citri', 'fetching', nil], ['citri', 'verifying', nil],
+                  ['citri', 'installing', nil], ['citri', 'failed', 'install_failed']], steps
+  end
+
+  def test_failure_codes_emit_failed_with_code_and_no_ready
+    # metadata_failed (no install call)
+    http, _ = fake_http('g' => { 'message' => 'Not Found' })
+    result, steps = run_update_with_steps(gems: %w[g], http: http, install: ->(_p) { [true, ''] })
+    assert_equal({ gem: 'g', code: 'metadata_failed' }, result[:failed])
+    assert_equal [['g', 'fetching', nil], ['g', 'failed', 'metadata_failed']], steps
+
+    # download_failed
+    raisey = lambda do |url, _max_bytes: nil|
+      raise Errno::ECONNRESET, url if url.end_with?('.gem')
+      JSON.generate(ok_meta)
+    end
+    result, steps = run_update_with_steps(gems: %w[citri-server], http: raisey,
+                                          install: ->(_p) { [true, ''] })
+    assert_equal({ gem: 'citri-server', code: 'download_failed' }, result[:failed])
+    assert_equal [['citri-server', 'fetching', nil], ['citri-server', 'failed', 'download_failed']], steps
+
+    # checksum_mismatch
+    http, _ = fake_http('citri-server' => ok_meta(sha: 'f' * 64))
+    result, steps = run_update_with_steps(gems: %w[citri-server], http: http,
+                                          install: ->(_p) { [true, ''] })
+    assert_equal({ gem: 'citri-server', code: 'checksum_mismatch' }, result[:failed])
+    assert_equal [['citri-server', 'fetching', nil], ['citri-server', 'failed', 'checksum_mismatch']], steps
+  end
+
+  def test_install_not_ok_failure_carries_stderr_in_log
+    http, _ = fake_http('citri-server' => ok_meta)
+    result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
+                         install: ->(_path) { [false, 'gem install stderr'] }).update
+    assert_equal({ gem: 'citri-server', code: 'install_failed', log: 'gem install stderr' },
+                 result[:failed])
+  end
+
+  # The install-raises rescue path has no process output: exact hash equality
+  # pins :log absent. metadata/checksum hashes are pinned above the same way.
+  def test_install_raising_failure_has_no_log_key
+    http, _ = fake_http('citri-server' => ok_meta)
+    result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
+                         install: ->(_path) { raise 'boom' }).update
+    assert_equal({ gem: 'citri-server', code: 'install_failed' }, result[:failed])
+  end
+
+  def test_on_step_raising_never_breaks_the_contract
+    http, _ = fake_http('citri-server' => ok_meta)
+    result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
+                         install: ->(_path) { [true, ''] })
+                   .update(on_step: ->(_gem, _step, _detail) { raise 'callback exploded' })
+    assert_equal({ ok: true, installed: [{ gem: 'citri-server', version: '0.2.1' }] }, result)
+  end
+
+  def test_omitted_on_step_keeps_result_and_signature
+    http, _ = fake_http('citri-server' => ok_meta)
+    result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
+                         install: ->(_path) { [true, ''] }).update
+    assert_equal({ ok: true, installed: [{ gem: 'citri-server', version: '0.2.1' }] }, result)
   end
 
   # gem_install must not TERM a still-running process before the deadline:
