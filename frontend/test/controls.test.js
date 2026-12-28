@@ -631,6 +631,7 @@ test('update() POSTs {action:update, confirm:true} with JSON content type and se
   assert.equal(core.state.pendingKind, 'update');
   assert.equal(core.state.updateMessage, null);
   await p;
+  await tick(); // release rides the confirmation refresh (09-04)
   const post = fetcher.calls.find((c) => c.url === '/control/action');
   assert.ok(post, 'a POST to /control/action was sent');
   assert.equal(post.init.method, 'POST');
