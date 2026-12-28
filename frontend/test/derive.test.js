@@ -11,6 +11,8 @@ import {
   ENGINE_STATE_VARIANT, engineState,
   ENGINE_PHASE_LABELS, enginePhaseLabel, ENGINE_STEP_LABELS, stepLabel,
   TRANSIENT_PHASES, isTransientPhase, isTransient,
+  UPDATE_STEP_LABELS, updateStepLabel,
+  UPDATE_PHASE_LABELS, updatePhaseLabel,
   EM_DASH, PLACEHOLDER_ROW_MESSAGES
 } from '../src/lib/derive.js';
 
@@ -565,6 +567,45 @@ test('isTransient: phase wins over state; daemon activating alone is not transie
   assert.equal(isTransient([{ phase: 'ready', state: 'activating' }]), false);
   assert.equal(isTransient([{ phase: '', state: 'stopping' }]), true);
   assert.equal(isTransient([{ phase: 'ready' }, { phase: 'stopping' }]), true);
+});
+
+// --- update step/phase whitelists (09-03, R-42) -----------------------------
+
+test('UPDATE_STEP_LABELS: frozen whitelist of exactly five steps', () => {
+  assert.deepEqual(UPDATE_STEP_LABELS, {
+    fetching: 'Fetching', verifying: 'Verifying', installing: 'Installing',
+    ready: 'Ready', failed: 'Failed'
+  });
+  assert.equal(Object.isFrozen(UPDATE_STEP_LABELS), true);
+});
+
+test('updateStepLabel: whitelist only; unknown/undefined/toString/number → EM_DASH', () => {
+  assert.equal(updateStepLabel('fetching'), 'Fetching');
+  assert.equal(updateStepLabel('verifying'), 'Verifying');
+  assert.equal(updateStepLabel('installing'), 'Installing');
+  assert.equal(updateStepLabel('ready'), 'Ready');
+  assert.equal(updateStepLabel('failed'), 'Failed');
+  assert.equal(updateStepLabel('bogus'), EM_DASH);
+  assert.equal(updateStepLabel(undefined), EM_DASH);
+  assert.equal(updateStepLabel('toString'), EM_DASH);
+  assert.equal(updateStepLabel(42), EM_DASH);
+});
+
+test('UPDATE_PHASE_LABELS: frozen whitelist of exactly three phases', () => {
+  assert.deepEqual(UPDATE_PHASE_LABELS, {
+    installing: 'Installing', failed: 'Failed', done: 'Complete'
+  });
+  assert.equal(Object.isFrozen(UPDATE_PHASE_LABELS), true);
+});
+
+test('updatePhaseLabel: whitelist only; unknown/undefined/toString/number → EM_DASH', () => {
+  assert.equal(updatePhaseLabel('installing'), 'Installing');
+  assert.equal(updatePhaseLabel('failed'), 'Failed');
+  assert.equal(updatePhaseLabel('done'), 'Complete');
+  assert.equal(updatePhaseLabel('bogus'), EM_DASH);
+  assert.equal(updatePhaseLabel(undefined), EM_DASH);
+  assert.equal(updatePhaseLabel('toString'), EM_DASH);
+  assert.equal(updatePhaseLabel(42), EM_DASH);
 });
 
 test('engineState: Q8.4 precedence', () => {
