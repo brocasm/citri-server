@@ -1002,11 +1002,42 @@ class ServerDaemonTest < Minitest::Test
       assert_equal 'failed', update['phase']
       tail = update['log_tail']
       refute_nil tail, 'failed update exposes the log tail'
-      assert_operator tail.bytesize, :<=, 2048
+      # bounded slice + scrub: invalid bytes (max 2 here) become 3-byte U+FFFD
+      assert_operator tail.bytesize, :<=, Citri::Dashboard::Server::UPDATE_LOG_TAIL_MAX + 4
       assert_equal Encoding::UTF_8, tail.encoding
       assert tail.valid_encoding?, 'tail is scrubbed UTF-8'
       assert_equal 'failed', update['journal'].last['step']
       assert_equal 'install_failed', update['journal'].last['detail']
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # Regression for F1: stderr shorter than UPDATE_LOG_TAIL_MAX must not crash
+  # byteslice(-2048..) (returns nil) — real gem_install stderr is capped at 200.
+  def test_update_failure_with_short_stderr_delivers_log_tail
+    stderr = 'gem install failed: Error: Could not find a valid gem'.b # 48 bytes < 2048
+    updater = FakeUpdater.new(result: { ok: false, installed: [],
+                                       failed: { gem: 'citri', code: 'install_failed', log: stderr } })
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      reply = request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      assert_equal false, reply['ok']
+      assert_equal 'update_failed', reply['code']
+      assert_equal 'update failed: citri (install_failed)', reply['error']
+      entry = last_audit
+      assert_equal 'update_failed', entry['code']
+      assert_equal 'citri: install_failed', entry['error']
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      update = status['update']
+      refute_nil update
+      assert_equal 'failed', update['phase']
+      tail = update['log_tail']
+      refute_nil tail, 'failed update exposes the log tail for short stderr'
+      assert_equal stderr, tail
+      assert_operator tail.bytesize, :<=, 2048
+      assert tail.valid_encoding?
     ensure
       daemon.stop
       thread&.kill
