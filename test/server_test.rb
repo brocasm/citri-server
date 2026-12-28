@@ -740,14 +740,19 @@ class ServerDaemonTest < Minitest::Test
   class FakeUpdater
     attr_reader :calls
 
-    def initialize(result: { ok: true, installed: [{ gem: 'citri-server', version: '0.2.1' }] }, raise_error: nil)
+    def initialize(result: { ok: true, installed: [{ gem: 'citri-server', version: '0.2.1' }] }, raise_error: nil,
+                   block: nil, steps: nil)
       @result = result
       @raise_error = raise_error
       @calls = 0
+      @block = block
+      @steps = steps
     end
 
-    def update
+    def update(on_step: nil)
       @calls += 1
+      Array(@steps).each { |(gem, step, detail)| on_step&.call(gem, step, detail) }
+      @block&.pop if @block
       raise @raise_error if @raise_error
       @result
     end
@@ -930,6 +935,152 @@ class ServerDaemonTest < Minitest::Test
       assert_equal false, reply['ok']
       assert_equal 'invalid_action', reply['code']
       assert_equal 0, updater.calls
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # --- Phase 9 (09-02): update journal feeding + status update block ---
+
+  def test_update_status_visible_in_flight_and_done_after_completion
+    gate = Queue.new
+    steps = [['citri', 'fetching', nil], ['citri', 'ready', nil]]
+    updater = FakeUpdater.new(block: gate, steps: steps)
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      post = Thread.new { request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true }) }
+      sleep 0.3 # the update thread emits its steps and blocks on the gate
+      before = Time.now.to_i
+      reply = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      after = Time.now.to_i
+      update = reply['update']
+      refute_nil update, 'status carries the update block while the update runs'
+      assert_equal true, reply['busy']
+      assert_equal 'installing', update['phase']
+      refute_nil update['phase_since']
+      assert_operator update['phase_elapsed'], :>=, before
+      assert_operator update['phase_elapsed'], :<=, after - before + 1
+      assert_operator update['journal'].size, :>, 0
+      assert_equal 'installing', update['journal'].first['step']
+      gate.push(:done)
+      done_reply = post.join(5)
+      assert_equal true, done_reply['ok']
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      refute_nil status['update']
+      assert_equal 'done', status['update']['phase']
+      refute status['update'].key?('log_tail')
+    ensure
+      daemon.stop
+      thread&.kill
+      post&.kill
+    end
+  end
+
+  def test_update_failure_exposes_bounded_utf8_log_tail
+    broken = ('x' * 3000).b + "\xFF\xFE".b
+    broken.force_encoding(Encoding::UTF_8) # deliberately invalid trailing bytes
+    updater = FakeUpdater.new(result: { ok: false, installed: [],
+                                       failed: { gem: 'citri', code: 'install_failed', log: broken } })
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      update = status['update']
+      refute_nil update
+      assert_equal 'failed', update['phase']
+      tail = update['log_tail']
+      refute_nil tail, 'failed update exposes the log tail'
+      assert_operator tail.bytesize, :<=, 2048
+      assert_equal Encoding::UTF_8, tail.encoding
+      assert tail.valid_encoding?, 'tail is scrubbed UTF-8'
+      assert_equal 'failed', update['journal'].last['step']
+      assert_equal 'install_failed', update['journal'].last['detail']
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  def test_update_block_absent_outside_updates
+    reply = request({'action' => 'status', 'token' => TOKEN})
+    refute reply.key?('update'), 'no update block on a fresh daemon'
+
+    updater = FakeUpdater.new
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      refute_nil status['update']
+      assert_equal 'done', status['update']['phase']
+      refute status['update'].key?('log_tail')
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  def test_update_failure_audit_stays_code_only
+    log = 'gem install stderr noise' + ('x' * 3000)
+    updater = FakeUpdater.new(result: { ok: false, installed: [],
+                                       failed: { gem: 'citri', code: 'install_failed', log: log } })
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      entry = last_audit
+      assert_equal 'update_failed', entry['code']
+      assert_equal 'citri: install_failed', entry['error']
+      refute_includes JSON.generate(entry), 'gem install stderr noise'
+      refute_includes JSON.generate(entry), TOKEN
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  def test_update_timeout_closes_failed_with_timeout_detail
+    gate = Queue.new
+    updater = FakeUpdater.new(block: gate)
+    daemon, thread, socket = update_daemon(updater: updater, guard: 0.2)
+    begin
+      reply = nil
+      client = Thread.new { reply = request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true }) }
+      sleep 0.5 # the guard fires while the worker blocks
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      update = status['update']
+      refute_nil update
+      assert_equal 'failed', update['phase']
+      assert_equal 'timeout', update['journal'].last['detail']
+      gate.push(:done)
+      client.join(5)
+      assert_equal 'timeout', reply['code']
+    ensure
+      daemon.stop
+      thread&.kill
+      client&.kill
+    end
+  end
+
+  def test_second_update_resets_the_journal
+    updater = FakeUpdater.new(steps: [['citri', 'fetching', nil]])
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      first = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      refute_nil first['update']
+      assert_equal 'done', first['update']['phase']
+      assert_equal ['installing', 'fetching', 'ready'].sort,
+                   first['update']['journal'].map { |e| e['step'] }.sort
+
+      updater.instance_variable_set(:@steps, [['citri', 'verifying', nil]])
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      second = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      refute_nil second['update']
+      assert_equal 'done', second['update']['phase']
+      assert_equal ['installing', 'verifying', 'ready'].sort,
+                   second['update']['journal'].map { |e| e['step'] }.sort
+      refute_includes second['update']['journal'].map { |e| e['step'] }, 'fetching',
+                      'the second journal starts from the reset'
     ensure
       daemon.stop
       thread&.kill
