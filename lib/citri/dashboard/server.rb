@@ -104,6 +104,7 @@ module Citri
           @server = Socket.unix_server_socket(@socket_path)
           File.chmod(0o600, @socket_path)
           @running = true
+          install_signal_traps
           Thread.new { accept_loop }
         end
 
@@ -637,9 +638,10 @@ module Citri
 
         def install_signal_traps
           %w[INT TERM].each do |sig|
-            # Close the daemon socket, then restore DEFAULT and re-signal so the
-            # process actually exits (systemd Restart=always loads the new gems).
-            Signal.trap(sig) { Thread.new { stop; Signal.trap(sig, 'DEFAULT'); Process.kill(sig, Process.pid) } }
+            # Close the daemon socket and terminate immediately: re-signalling
+            # DEFAULT raises in WEBrick's main thread, whose shutdown joins every
+            # SSE request thread (a stuck subscriber would block the exit).
+            Signal.trap(sig) { Thread.new { stop; exit!(0) } }
           end
         end
 

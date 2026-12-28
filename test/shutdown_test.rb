@@ -35,25 +35,67 @@ class ShutdownTest < Minitest::Test
     server.start
   RUBY
 
-  # Mirrors production `serve`: the control Daemon installs process-wide
-  # INT/TERM traps from a background thread while the main thread runs WEBrick.
-  # TERM must end the process so systemd Restart=always fires.
-  DAEMON_CHILD_SCRIPT = <<~'RUBY'
+  # Mirrors production `Server.serve`: the control daemon is booted via
+  # `serve_thread` while WEBrick runs on the main thread. `with_sse` installs
+  # the real ShutdownTraps chain and holds one active /metrics/stream subscriber
+  # (plus the stdlib Timeout watcher thread created by Net::HTTP in production).
+  SERVE_CHILD_SCRIPT = <<~'RUBY'
+    $stdout.sync = true
+    require 'timeout'
     require 'citri/dashboard'
 
-    dir = ARGV[0]
-    socket_path = File.join(dir, 'control.sock')
-    daemon = Citri::Dashboard::Server::Daemon.new(
-      socket_path: socket_path,
-      token_path: File.join(dir, 'token'),
-      audit_path: File.join(dir, 'audit.jsonl'),
-      logger: File::NULL
+    dir, port, with_sse = ARGV[0], Integer(ARGV[1]), ARGV[2] == 'sse'
+    conf = <<~CONF
+      CITRI_USER=test
+      CITRI_DIR=#{dir}
+      CITRI_ALLOWED_HOST=127.0.0.1
+      CITRI_PUBLISHER_URL=http://127.0.0.1:9
+      CITRI_SERVER_SOCKET=#{dir}/control.sock
+      CITRI_SERVER_TOKEN_FILE=#{dir}/token
+      CITRI_SERVER_AUDIT_LOG=#{dir}/audit.jsonl
+      CITRI_AUTOUP_BACKENDS=
+      CITRI_API_KEY=
+      CITRI_BUSY_STRICT=
+      CITRI_AUTO_SWITCH=
+      CITRI_PORT=#{port}
+      CITRI_CONFIG_DIR=#{dir}
+    CONF
+    File.write(File.join(dir, 'server.conf'), conf)
+
+    # A callable pre-existing trap (rackup's server.shutdown) plus the stdlib
+    # Timeout watcher thread (created by Net::HTTP read timeouts in prod): if
+    # nothing escalates INT/TERM to DEFAULT, the process hangs on shutdown.
+    %w[INT TERM].each { |sig| Signal.trap(sig) { nil } }
+
+    app = ->(_env) { [200, { 'content-type' => 'text/plain' }, ['ok']] }
+    if with_sse
+      hooks = Object.new
+      hooks.instance_variable_set(:@trap_mutex, Mutex.new)
+      hooks.extend(Citri::Dashboard::ShutdownTraps)
+      hooks.define_singleton_method(:shutdown_resource!) { nil }
+      body = Kernel.proc do |stream|
+        stream.write("event: snapshot\ndata: {}\n\n")
+        stream.flush if stream.respond_to?(:flush)
+        loop { sleep 0.2 }
+      rescue Errno::EPIPE, Errno::ECONNRESET, IOError
+        nil
+      ensure
+        stream.close rescue nil
+      end
+      sse = lambda do |env|
+        hooks.install_shutdown_traps
+        [200, { 'content-type' => 'text/event-stream' }, body]
+      end
+      app = ->(env) { env['PATH_INFO'] == '/metrics/stream' ? sse.call(env) : [200, { 'content-type' => 'text/plain' }, ['ok']] }
+    end
+    Timeout.timeout(0.01) { nil }
+
+    exit Citri::Dashboard::Server.serve(
+      ['--conf', File.join(dir, 'server.conf'), '--port', port.to_s],
+      stdout: $stdout, stderr: $stderr,
+      supervisor_factory: ->(_conf) { Object.new },
+      server: app
     )
-    Thread.new { daemon.run }
-    sleep 0.01 until File.socket?(socket_path)
-    puts 'READY'
-    $stdout.flush
-    sleep 60
   RUBY
 
   def setup
@@ -62,7 +104,7 @@ class ShutdownTest < Minitest::Test
     @child = nil
     @dir = Dir.mktmpdir('citri-shutdown')
     File.write(File.join(@dir, 'server.rb'), CHILD_SCRIPT)
-    File.write(File.join(@dir, 'daemon.rb'), DAEMON_CHILD_SCRIPT)
+    File.write(File.join(@dir, 'serve.rb'), SERVE_CHILD_SCRIPT)
     token_path = File.join(@dir, 'token')
     File.write(token_path, 'test-token')
     File.chmod(0o600, token_path)
@@ -131,36 +173,49 @@ class ShutdownTest < Minitest::Test
     refute_match(/trap context/, stderr, "trap-context error on stderr: #{stderr}")
   end
 
-  def test_daemon_sigterm_exits_process_for_systemd_restart
-    assert_daemon_exits_on('TERM')
+  def test_serve_sigterm_exits_without_sse_subscriber
+    assert_serve_exits_on('TERM', sse: false)
   end
 
-  def test_daemon_sigint_exits_process
-    assert_daemon_exits_on('INT')
+  def test_serve_sigterm_exits_with_active_sse_subscriber
+    assert_serve_exits_on('TERM', sse: true)
   end
 
   private
 
-  # Spawns the Daemon child, waits for READY, sends `sig`, and asserts exit
-  # within 5s (a hung process prevents systemd Restart=always after an update).
-  def assert_daemon_exits_on(sig)
-    out_path = File.join(@dir, 'daemon.out')
+  # Spawns `Server.serve` with production wiring (serve_thread + WEBrick),
+  # optionally opens one /metrics/stream SSE client, sends `sig`, and asserts
+  # exit within 5s (a hung process prevents systemd Restart=always).
+  def assert_serve_exits_on(sig, sse:)
+    port = free_port
+    out_path = File.join(@dir, 'serve.out')
     lib = File.expand_path('../lib', __dir__)
-    @child = Process.spawn(RbConfig.ruby, "-I#{lib}", File.join(@dir, 'daemon.rb'), @dir,
+    @child = Process.spawn(RbConfig.ruby, "-I#{lib}", File.join(@dir, 'serve.rb'),
+                           @dir, port.to_s, sse ? 'sse' : 'plain',
                            out: out_path, err: out_path)
-    deadline = Time.now + 10
-    until File.exist?(out_path) && File.read(out_path).include?('READY')
-      raise "daemon child never became ready\n#{File.read(out_path)}" if Time.now > deadline
-
-      sleep 0.05
-    end
-
-    Process.kill(sig, @child)
+    client = nil
     begin
+      deadline = Time.now + 10
+      until File.exist?(out_path) && File.read(out_path).include?('listening on')
+        raise "serve child never became ready\n#{File.read(out_path)}" if Time.now > deadline
+
+        sleep 0.05
+      end
+      if sse
+        begin
+          client = open_sse_and_wait(port)
+        rescue StandardError => e
+          raise "#{e.class}: #{e.message}\n--- child output ---\n#{File.read(out_path)}"
+        end
+      end
+
+      Process.kill(sig, @child)
       Timeout.timeout(5) { Process.wait2(@child) }
       @child = nil
     rescue Timeout::Error
-      raise "daemon did not exit within 5s of SIG#{sig} (systemd would not restart)\n#{File.read(out_path)}"
+      raise "serve did not exit within 5s of SIG#{sig} (sse=#{sse}; systemd would not restart)\n#{File.read(out_path)}"
+    ensure
+      client&.close rescue nil
     end
   end
 
