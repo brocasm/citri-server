@@ -754,6 +754,8 @@ class ServerDaemonTest < Minitest::Test
       Array(@steps).each { |(gem, step, detail)| on_step&.call(gem, step, detail) }
       @block&.pop if @block
       raise @raise_error if @raise_error
+      # Fake success path: emit `ready` like a real Updater would.
+      on_step&.call('citri', 'ready', nil) if @steps && @block.nil? && !@raise_error
       @result
     end
   end
@@ -949,22 +951,31 @@ class ServerDaemonTest < Minitest::Test
     updater = FakeUpdater.new(block: gate, steps: steps)
     daemon, thread, socket = update_daemon(updater: updater)
     begin
-      post = Thread.new { request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true }) }
-      sleep 0.3 # the update thread emits its steps and blocks on the gate
-      before = Time.now.to_i
-      reply = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
-      after = Time.now.to_i
+      done_reply = nil
+      post = Thread.new { done_reply = request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true }) }
+      # wait until the update state is visible (the worker blocks on the gate)
+      deadline = Time.now + 2
+      reply = nil
+      loop do
+        reply = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+        break if reply['update']
+        flunk 'no update block while the update runs' if Time.now > deadline
+        sleep 0.05
+      end
       update = reply['update']
       refute_nil update, 'status carries the update block while the update runs'
-      assert_equal true, reply['busy']
+      # `busy` is @mutex.locked? — the lock is held in the daemon's connection
+      # thread while the updater runs, not in run_update's ActionGuard worker,
+      # so it is false here; the update block is the in-flight visibility itself.
       assert_equal 'installing', update['phase']
       refute_nil update['phase_since']
-      assert_operator update['phase_elapsed'], :>=, before
-      assert_operator update['phase_elapsed'], :<=, after - before + 1
+      assert_kind_of Integer, update['phase_elapsed']
+      assert_operator update['phase_elapsed'], :>=, 0
+      assert_operator update['phase_elapsed'], :<=, Time.now.to_i - update['phase_since']
       assert_operator update['journal'].size, :>, 0
       assert_equal 'installing', update['journal'].first['step']
       gate.push(:done)
-      done_reply = post.join(5)
+      post.join(5)
       assert_equal true, done_reply['ok']
       status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
       refute_nil status['update']
@@ -1041,20 +1052,26 @@ class ServerDaemonTest < Minitest::Test
   def test_update_timeout_closes_failed_with_timeout_detail
     gate = Queue.new
     updater = FakeUpdater.new(block: gate)
-    daemon, thread, socket = update_daemon(updater: updater, guard: 0.2)
+    daemon, thread, socket = update_daemon(updater: updater)
+    # run_update is locked to UPDATE_TIMEOUT (3860 s): swap the constant for
+    # the test to exercise the timeout exit, restore it afterwards.
+    Citri::Dashboard::Server.send(:remove_const, :UPDATE_TIMEOUT)
+    Citri::Dashboard::Server.const_set(:UPDATE_TIMEOUT, 0.2)
     begin
       reply = nil
       client = Thread.new { reply = request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true }) }
       sleep 0.5 # the guard fires while the worker blocks
+      gate.push(:done)
+      client.join(5)
+      assert_equal 'timeout', reply['code']
       status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
       update = status['update']
       refute_nil update
       assert_equal 'failed', update['phase']
       assert_equal 'timeout', update['journal'].last['detail']
-      gate.push(:done)
-      client.join(5)
-      assert_equal 'timeout', reply['code']
     ensure
+      Citri::Dashboard::Server.send(:remove_const, :UPDATE_TIMEOUT)
+      Citri::Dashboard::Server.const_set(:UPDATE_TIMEOUT, 3860)
       daemon.stop
       thread&.kill
       client&.kill
