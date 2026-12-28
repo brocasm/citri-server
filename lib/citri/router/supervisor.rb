@@ -180,14 +180,16 @@ module Citri
       end
 
       # `cut:` marks a forward that failed (5xx/exception) so a dead child
-      # is recorded as a loss before the decrement, via record_loss.
+      # is recorded as a loss before the decrement, via record_loss. A
+      # stopping engine is included: a forward cut to it (auto_switch
+      # fallthrough) is a loss too, still deduped by the loss_pid guard.
       def end_request(backend, cut: false)
         @mutex.synchronize do
           entry = @engines[backend]
           next unless entry
 
-          if cut && entry[:state] == 'ready' && entry[:pid] && dead?(entry[:pid])
-            record_loss(backend, entry, reason: 'engine_exited')
+          if cut && %w[ready stopping].include?(entry[:state]) && entry[:pid] && dead?(entry[:pid])
+            record_loss(backend, entry, reason: entry[:state] == 'stopping' ? 'terminated' : 'engine_exited')
           end
           entry[:in_flight] = [entry[:in_flight].to_i - 1, 0].max
         end
