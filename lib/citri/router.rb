@@ -57,6 +57,7 @@ module Citri
         @default_engine = default_engine.nil? || default_engine.to_s.empty? ? nil : default_engine
         @settings_persist = settings_persist
         @queued = 0
+        @last_routed = nil
         # nil -> permissive allow-all hook (tests, T2 contract). Production
         # wiring passes a Session built from the conf (05-PLAN W2-T3); the token
         # is never read from ENV inside lib/ (Phase 4 no-env gate).
@@ -293,6 +294,8 @@ module Citri
         {
           'ip' => '127.0.0.1', # engine_argv binds webrick to 127.0.0.1 (P5-D5)
           'port' => info[:port],
+          'pid' => info[:pid],
+          'started_at' => info[:started_at],
           'requests' => info[:requests],
           'uptime' => info[:started_at] ? (now - info[:started_at]) : nil,
           'phase' => phase,
@@ -388,8 +391,7 @@ module Citri
         backend = backend_for(model)
         target = backend && @supervisor.status(backend)
         if target && target[:state] == 'ready' && target[:port]
-          count_routed(backend)
-          return forward_to(target[:port], body, env)
+          return routed_forward(backend, target[:port], body, env)
         end
 
         # HF14 auto_switch: the requested model has its own engine but it is
@@ -400,8 +402,7 @@ module Citri
           if reply.is_a?(Hash) && reply[:ok] == true
             switched = @supervisor.status(backend)
             if switched && switched[:state] == 'ready' && switched[:port]
-              count_routed(backend)
-              return forward_to(switched[:port], body, env)
+              return routed_forward(backend, switched[:port], body, env)
             end
           end
           warn("citri-server: auto_switch to #{backend.inspect} failed (#{reply.is_a?(Hash) ? reply[:code] : 'no reply'}); serving from mounted engine")
@@ -409,22 +410,167 @@ module Citri
 
         warn("citri-server: model #{model.inspect} not routed; served by mounted engine") unless
           model.nil? || (entry[:models] || []).include?(model)
-        count_routed(mounted&.first)
-        forward_to(entry[:port], body, env)
+        routed_forward(mounted&.first, entry[:port], body, env)
         ensure
         @queued -= 1
         end
+      end
+
+      # In-flight bracket around a routed forward: begin/end mirror the
+      # supervisor's in-flight count (cut: on >=500 or upstream exception).
+      def routed_forward(backend, port, body, env)
+        count_routed(backend)
+        begin_routed(backend)
+        begin
+          result = forward_to(port, body, env)
+        rescue StandardError
+          end_routed(backend, cut: true)
+          raise
+        end
+        end_routed(backend, cut: result.is_a?(Array) && result[0].to_i >= 500)
+        result
+      end
+
+      def begin_routed(backend)
+        return unless @supervisor.respond_to?(:begin_request)
+
+        @supervisor.begin_request(backend)
+      rescue StandardError
+        nil
+      end
+
+      def end_routed(backend, cut: false)
+        return unless @supervisor.respond_to?(:end_request)
+
+        @supervisor.end_request(backend, cut: cut)
+      rescue StandardError
+        nil
       end
 
       # HF15: the serving backend owns the count. Best-effort: a supervisor
       # stand-in without count_request never breaks routing.
       def count_routed(backend)
         return if backend.nil?
+        @last_routed = backend
         return unless @supervisor.respond_to?(:count_request)
 
         @supervisor.count_request(backend)
       rescue StandardError
         nil
+      end
+
+      def supervisor_info(backend)
+        return nil if backend.nil? || !@supervisor.respond_to?(:status)
+
+        @supervisor.status(backend)
+      rescue StandardError
+        nil
+      end
+
+      # [backend, entry] that would serve now: last routed if ready+port,
+      # else the mounted engine (port check only, as before).
+      def serving
+        info = supervisor_info(@last_routed)
+        return [@last_routed, info] if info && info[:state] == 'ready' && info[:port]
+
+        mounted = @supervisor.mounted
+        return mounted if mounted.is_a?(Array) && mounted[0] && mounted[1].is_a?(Hash) && mounted[1][:port]
+
+        nil
+      rescue StandardError
+        nil
+      end
+
+      def serving_backend
+        serving&.first
+      end
+
+      # Additive snapshot projection (10-02 §A): instance only on a
+      # ready+port match with the relayed port; lost from the supervisor.
+      def metrics_overlay(backend, port)
+        info = supervisor_info(backend)
+        instance = if info && info[:state] == 'ready' && info[:port] == port
+                     { 'backend' => backend.to_s, 'pid' => info[:pid], 'port' => info[:port],
+                       'started_at' => info[:started_at] }
+                   end
+        {
+          'instance' => instance,
+          'serving_backend' => serving_backend,
+          'engine_state' => info && SUPERVISOR_PHASES.include?(info[:state]) ? info[:state] : nil,
+          'phase_since' => info && info[:phase_since].is_a?(Numeric) ? info[:phase_since] : nil,
+          'lost' => lost_payload(backend)
+        }
+      end
+
+      def lost_payload(backend)
+        info = supervisor_info(backend)
+        return { 'total' => 0, 'events' => [] } unless info
+
+        events = Array(info[:lost]).select { |e| e.is_a?(Hash) }.map { |e| loss_event_wire(e) }
+        total = info.key?(:lost_total) ? info[:lost_total].to_i : events.size
+        { 'total' => total, 'events' => events }
+      end
+
+      def loss_event_wire(e)
+        {
+          'at' => e[:at] || e['at'],
+          'backend' => (e[:backend] || e['backend'])&.to_s,
+          'pid' => e[:pid] || e['pid'],
+          'port' => e[:port] || e['port'],
+          'started_at' => e[:started_at] || e['started_at'],
+          'in_flight' => e[:in_flight] || e['in_flight'],
+          'reason' => (e[:reason] || e['reason'])&.to_s,
+          'id' => e[:id] || e['id'],
+          'prompt_tokens' => e[:prompt_tokens] || e['prompt_tokens']
+        }
+      end
+
+      def apply_overlay(backend, port, snap)
+        overlay = metrics_overlay(backend, port)
+        note_live(backend, snap['live']) if overlay['instance']
+        snap.merge(overlay)
+      end
+
+      def note_live(backend, live)
+        return unless live.is_a?(Hash) && live['busy'] == true
+        return unless @supervisor.respond_to?(:note_live)
+
+        @supervisor.note_live(backend, id: live['id'], prompt_tokens: live['prompt_tokens'])
+      rescue StandardError
+        nil
+      end
+
+      # Degraded /metrics (200) when no engine is ready+port: Recorder shape
+      # with nulls, supervisor focus for engine_state/phase_since/lost.
+      def degraded_metrics
+        focus = focus_backend
+        info = focus ? supervisor_info(focus) : nil
+        {
+          'engine' => { 'model' => nil, 'max_context' => nil, 'images' => nil },
+          'live' => nil,
+          'requests' => [],
+          'requests_kept' => 0,
+          'totals' => {},
+          'stats' => {},
+          'finish_counts' => {},
+          'instance' => nil,
+          'serving_backend' => nil,
+          'engine_state' => info && SUPERVISOR_PHASES.include?(info[:state]) ? info[:state] : nil,
+          'phase_since' => info && info[:phase_since].is_a?(Numeric) ? info[:phase_since] : nil,
+          'lost' => focus ? lost_payload(focus) : { 'total' => 0, 'events' => [] }
+        }
+      end
+
+      def focus_backend
+        table = supervisor_table
+        return nil unless table
+        return @last_routed if @last_routed && table.key?(@last_routed)
+
+        pair = table.find { |_name, entry| entry.is_a?(Hash) && entry[:lost_total].to_i > 0 }
+        return pair.first if pair
+
+        first = table.first
+        first ? first.first : nil
       end
 
       # Catalog backend holding `model`, or nil when unknown.
@@ -450,21 +596,93 @@ module Citri
         unless %w[GET HEAD].include?(env['REQUEST_METHOD'].to_s)
           return [405, { 'content-type' => 'text/plain', 'allow' => 'GET, HEAD' }, ["Method Not Allowed\n"]]
         end
-        mounted = @supervisor.mounted
-        return json(503, { error: 'engine unavailable' }) unless mounted
+        pair = serving
+        if pair.nil? || !pair[1][:port]
+          return json(503, { error: 'engine unavailable' }) if path == '/metrics/stream'
 
-        _name, entry = mounted
-        return json(503, { error: 'engine unavailable' }) unless entry[:port]
+          return json(200, degraded_metrics)
+        end
+        backend, entry = pair
 
         upstream = path
         query = env['QUERY_STRING'].to_s
         upstream += "?#{query}" unless query.empty?
-        @forwarder.forward(entry[:port], upstream, method: env['REQUEST_METHOD'],
-                           stream: path == '/metrics/stream', host: @engine_host)
+        if path == '/metrics/stream'
+          status, headers, body = @forwarder.forward(entry[:port], upstream, method: env['REQUEST_METHOD'],
+                                                      stream: true, host: @engine_host)
+          return [status, headers, body] unless status.to_i == 200 && body.respond_to?(:call)
+
+          [status, headers,
+           Kernel.proc { |out| body.call(StreamOverlaySink.new(out, ->(snap) { apply_overlay(backend, entry[:port], snap) })) }]
+        else
+          status, headers, body = @forwarder.forward(entry[:port], upstream, method: env['REQUEST_METHOD'],
+                                                      host: @engine_host)
+          return [status, headers, body] if env['REQUEST_METHOD'].to_s == 'HEAD' || status.to_i != 200
+
+          text = body.respond_to?(:join) ? body.join : body.to_s
+          parsed = JSON.parse(text) rescue nil
+          return [status, headers, body] unless parsed.is_a?(Hash)
+
+          [status, headers, [JSON.generate(apply_overlay(backend, entry[:port], parsed))]]
+        end
       end
 
       def read_body(input)
         input.respond_to?(:read) ? input.read.to_s : ''
+      end
+    end
+
+    # SSE wrapper for /metrics/stream: buffers partial chunks, overlays
+    # `data:` snapshot frames, re-emits everything else verbatim. Never
+    # raises into the forwarder's relay.
+    class StreamOverlaySink
+      def initialize(out, overlay)
+        @out = out
+        @overlay = overlay
+        @buf = +''
+      end
+
+      def write(chunk)
+        @buf << chunk.to_s
+        while (idx = @buf.index("\n"))
+          emit(transform(@buf.slice!(0, idx + 1)))
+        end
+        chunk.to_s.bytesize
+      end
+
+      def flush
+        @out.flush
+      rescue StandardError
+        nil
+      end
+
+      def close
+        emit(transform(@buf)) unless @buf.empty?
+        @buf = +''
+        @out.close
+      rescue StandardError
+        nil
+      end
+
+      private
+
+      def transform(line)
+        return line unless line.start_with?('data:')
+
+        parsed = JSON.parse(line.sub(/\Adata:\s?/, '')) rescue nil
+        return line unless parsed.is_a?(Hash)
+
+        merged = @overlay.call(parsed) rescue nil
+        return line unless merged.is_a?(Hash)
+
+        "data: #{JSON.generate(merged)}\n"
+      end
+
+      def emit(data)
+        @out.write(data)
+        @out.flush
+      rescue StandardError
+        nil
       end
     end
   end

@@ -15,16 +15,31 @@ class RouterTest < Minitest::Test
   # Supervisor stand-in: backend => entry, mounted = first ready. `counted`
   # records backends routed through count_request (HF15).
   class FakeSupervisor
-    attr_reader :counted
+    attr_reader :counted, :begun, :ended, :live_notes
 
     def initialize(engines = {})
       @engines = engines
       @counted = []
+      @begun = []
+      @ended = []
+      @live_notes = []
     end
 
     def status(backend)
       entry = @engines[backend]
       entry&.dup
+    end
+
+    def begin_request(backend)
+      @begun << backend
+    end
+
+    def end_request(backend, cut: false)
+      @ended << [backend, cut]
+    end
+
+    def note_live(backend, id: nil, prompt_tokens: nil)
+      @live_notes << [backend, id, prompt_tokens]
     end
 
     def mounted
@@ -783,6 +798,217 @@ class RouterTest < Minitest::Test
     assert_equal [{ host: '127.0.0.1', port: 9130, path: '/metrics', method: 'GET', body: nil, stream: false },
                   { host: '127.0.0.1', port: 9130, path: '/metrics/stream', method: 'GET', body: nil, stream: true }],
                  forwarder.calls
+  end
+
+  # --- 10-02: serving selection (last routed), overlay, degraded 200 ---
+
+  def test_metrics_serves_last_routed_backend_not_mounted
+    forwarder = FakeForwarder.new
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, models: ['qwen3-32b'] },
+      'muse' => { state: 'ready', port: 9123, models: ['muse'] }
+    )
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: '{"model":"muse"}'))
+    assert_equal 9123, forwarder.calls.fetch(0)[:port]
+    server.call(env_for('/metrics'))
+    server.call(env_for('/metrics/stream'))
+    assert_equal [9123, 9123], forwarder.calls.last(2).map { |c| c[:port] }
+  end
+
+  def test_metrics_overlay_adds_instance_serving_engine_state_and_lost
+    snap = '{"engine":{},"live":null,"requests":[],"totals":{},"stats":{},' \
+           '"finish_counts":{},"requests_kept":0}'
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, [snap]])
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: 1767000000, phase_since: 1767000001,
+                   models: ['qwen3-32b'], lost_total: 1,
+                   lost: [{ at: 1767000500, backend: 'qwen4', pid: 111, port: 9129,
+                            started_at: 1767000000, in_flight: 1, reason: 'engine_exited',
+                            id: nil, prompt_tokens: nil }] }
+    )
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    status, _headers, body = server.call(env_for('/metrics'))
+    assert_equal 200, status
+    parsed = JSON.parse(read_body(body))
+    assert_equal({ 'backend' => 'qwen4', 'pid' => nil, 'port' => 9130, 'started_at' => 1767000000 },
+                 parsed['instance'])
+    assert_equal 'qwen4', parsed['serving_backend']
+    assert_equal 'ready', parsed['engine_state']
+    assert_equal 1767000001, parsed['phase_since']
+    assert_equal 1, parsed['lost']['total']
+    assert_equal 1, parsed['lost']['events'].size
+    assert_equal 'engine_exited', parsed['lost']['events'].first['reason']
+    assert_equal [], parsed['requests'], 'Recorder keys preserved'
+    assert_equal 0, parsed['requests_kept']
+  end
+
+  def test_metrics_overlay_instance_uses_supervisor_pid_and_passes_through_bad_json
+    snap = '{"engine":{},"live":null,"requests":[],"totals":{},"stats":{},' \
+           '"finish_counts":{},"requests_kept":0}'
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, [snap]])
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, pid: 4242, started_at: 1767000000,
+                   phase_since: 1767000001, models: ['qwen3-32b'], lost_total: 0, lost: [] }
+    )
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    _status, _headers, body = server.call(env_for('/metrics'))
+    assert_equal 4242, JSON.parse(read_body(body))['instance']['pid']
+
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, ['not-json']])
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    status, _headers, body = server.call(env_for('/metrics'))
+    assert_equal 200, status
+    assert_equal 'not-json', read_body(body), 'non-JSON upstream passes through byte-identical'
+  end
+
+  def test_metrics_degraded_200_when_no_engine_ready
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'restarting', port: nil, started_at: 1767000000, phase_since: 1767000001,
+                   lost_total: 1,
+                   lost: [{ at: 1767000500, backend: 'qwen4', pid: 111, port: 9129,
+                            started_at: 1767000000, in_flight: 1, reason: 'engine_exited',
+                            id: nil, prompt_tokens: nil }] }
+    )
+    server = build_server(supervisor: supervisor)
+    status, _headers, body = server.call(env_for('/metrics'))
+    assert_equal 200, status
+    parsed = JSON.parse(read_body(body))
+    assert_equal({ 'model' => nil, 'max_context' => nil, 'images' => nil }, parsed['engine'])
+    assert_nil parsed['live']
+    assert_equal [], parsed['requests']
+    assert_equal 0, parsed['requests_kept']
+    assert_equal({}, parsed['totals'])
+    assert_equal({}, parsed['stats'])
+    assert_equal({}, parsed['finish_counts'])
+    assert_nil parsed['instance']
+    assert_nil parsed['serving_backend']
+    assert_equal 'restarting', parsed['engine_state']
+    assert_equal 1767000001, parsed['phase_since']
+    assert_equal 1, parsed['lost']['total']
+    assert_equal 1, parsed['lost']['events'].size
+  end
+
+  def test_metrics_stream_without_ready_engine_is_503
+    server = build_server(supervisor: FakeSupervisor.new('qwen4' => { state: 'stopped', port: nil }))
+    status, _headers, body = server.call(env_for('/metrics/stream'))
+    assert_equal 503, status
+    assert_equal({ 'error' => 'engine unavailable' }, JSON.parse(read_body(body)))
+  end
+
+  def test_stream_overlay_sink_transforms_snapshot_frames_only
+    snap = { 'engine' => {}, 'live' => nil, 'requests' => [], 'totals' => {}, 'stats' => {},
+             'finish_counts' => {}, 'requests_kept' => 0 }
+    frames = "event: snapshot\n" \
+             "data: #{JSON.generate(snap)}\n" \
+             "data: not-json\n" \
+             ": keepalive\n\n"
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'text/event-stream' },
+                                   ->(out) { out.write(frames) }])
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: 1767000000, phase_since: 1767000001,
+                   models: ['qwen3-32b'], lost_total: 0, lost: [] }
+    )
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    status, _headers, body = server.call(env_for('/metrics/stream'))
+    assert_equal 200, status
+    out = FakeStream.new
+    body.call(out)
+    joined = out.writes.join
+    assert_includes joined, "event: snapshot\n"
+    assert_includes joined, "data: not-json\n"
+    assert_includes joined, ": keepalive\n"
+    data_line = joined.lines.find { |l| l.start_with?('data: ') && l.include?('serving_backend') }
+    refute_nil data_line, 'snapshot data frame must be overlaid'
+    parsed = JSON.parse(data_line.sub(/\Adata: /, '').strip)
+    assert_equal 'qwen4', parsed['serving_backend']
+    assert_equal 'ready', parsed['engine_state']
+    assert_equal [], parsed['requests'], 'original snapshot keys preserved'
+  end
+
+  def test_stream_overlay_sink_reassembles_partial_chunks
+    snap = { 'engine' => {}, 'live' => nil, 'requests' => [], 'totals' => {}, 'stats' => {},
+             'finish_counts' => {}, 'requests_kept' => 0 }
+    frame = "data: #{JSON.generate(snap)}\n"
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'text/event-stream' },
+                                   ->(out) { out.write(frame[0, 12]); out.write(frame[12..]) }])
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: 1767000000, phase_since: 1767000001,
+                   models: ['qwen3-32b'], lost_total: 0, lost: [] }
+    )
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    _status, _headers, body = server.call(env_for('/metrics/stream'))
+    out = FakeStream.new
+    body.call(out)
+    joined = out.writes.join
+    data_line = joined.lines.find { |l| l.start_with?('data: ') }
+    refute_nil data_line, 'partial chunks must be reassembled into one frame'
+    assert_equal 'qwen4', JSON.parse(data_line.sub(/\Adata: /, '').strip)['serving_backend']
+  end
+
+  def test_note_live_only_for_busy_live_with_instance
+    snap = { 'engine' => {}, 'live' => { 'busy' => true, 'id' => 'chatcmpl-1', 'prompt_tokens' => 42 },
+             'requests' => [], 'totals' => {}, 'stats' => {}, 'finish_counts' => {},
+             'requests_kept' => 0 }
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, [JSON.generate(snap)]])
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: 1767000000, phase_since: 1767000001,
+                   models: ['qwen3-32b'], lost_total: 0, lost: [] }
+    )
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    server.call(env_for('/metrics'))
+    assert_equal [['qwen4', 'chatcmpl-1', 42]], supervisor.live_notes
+
+    idle = snap.merge('live' => { 'busy' => false, 'id' => nil, 'prompt_tokens' => nil })
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, [JSON.generate(idle)]])
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    server.call(env_for('/metrics'))
+    assert_equal 1, supervisor.live_notes.size, 'busy == false must not call note_live'
+  end
+
+  def test_completion_brackets_in_flight_and_cut_on_503
+    supervisor = FakeSupervisor.new('qwen4' => { state: 'ready', port: 9130, models: ['qwen3-32b'] })
+    server = build_server(supervisor: supervisor)
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: '{"model":"qwen3-32b"}'))
+    assert_equal ['qwen4'], supervisor.begun
+    assert_equal [['qwen4', false]], supervisor.ended
+
+    erroring = FakeForwarder.new([503, { 'content-type' => 'application/json' }, ['{"error":"engine unavailable"}']])
+    server = build_server(supervisor: supervisor, forwarder: erroring)
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: '{"model":"qwen3-32b"}'))
+    assert_equal ['qwen4', 'qwen4'], supervisor.begun
+    assert_equal [['qwen4', false], ['qwen4', true]], supervisor.ended
+  end
+
+  def test_completion_bracket_cut_true_when_forwarder_raises
+    raising = Class.new do
+      def forward(*_args, **_kwargs)
+        raise StandardError, 'boom'
+      end
+    end.new
+    supervisor = FakeSupervisor.new('qwen4' => { state: 'ready', port: 9130, models: ['qwen3-32b'] })
+    server = build_server(supervisor: supervisor, forwarder: raising)
+    assert_raises(StandardError) do
+      server.call(env_for('/v1/chat/completions', method: 'POST', body: '{"model":"qwen3-32b"}'))
+    end
+    assert_equal [['qwen4', true]], supervisor.ended
+  end
+
+  def test_control_status_supervisor_fields_expose_pid_and_started_at
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'qwen4', 'unit' => 'citri-qwen4.service', 'state' => 'active', 'active' => true }] }
+    end
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, pid: 4242, started_at: 1767000000, requests: 5 }
+    )
+    server = build_server(supervisor: supervisor, server_handler: bridge)
+    status, _headers, body = server.call(env_for('/control/status'))
+    assert_equal 200, status
+    qwen4 = JSON.parse(read_body(body))['backends'].find { |b| b['backend'] == 'qwen4' }
+    assert_equal 4242, qwen4['pid']
+    assert_equal 1767000000, qwen4['started_at']
+    assert_equal 9130, qwen4['port'], 'existing fields unchanged'
   end
 
   # --- HF17: router queued-requests counter -----------------------------------

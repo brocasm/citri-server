@@ -1,7 +1,7 @@
 <script>
   import {
     EM_DASH, PLACEHOLDER_ROW_MESSAGES, filterRequests, fmtInt,
-    mapRequestRow, searchRequests
+    lostRows, mapRequestRow, searchRequests
   } from '#lib/derive.js';
 
   let { snapshot = null, status = 'connecting' } = $props();
@@ -11,14 +11,16 @@
 
   const requests = $derived(snapshot ? snapshot.requests : []);
   const kept = $derived(snapshot ? snapshot.requests_kept : null);
+  const lost = $derived(snapshot ? snapshot.lost : null);
+  const lostCount = $derived(lost && Number.isFinite(lost.total) ? lost.total : 0);
   const countLabel = $derived(
     snapshot === null ? EM_DASH :
     kept !== null && kept !== undefined && requests.length < kept
-      ? `latest ${requests.length} of ${fmtInt(kept)} kept`
-      : `showing ${requests.length} of requests_kept ${kept === null || kept === undefined ? EM_DASH : fmtInt(kept)}`
+      ? `latest ${requests.length} of ${fmtInt(kept)} kept${lostCount > 0 ? ` · ${fmtInt(lostCount)} lost` : ''}`
+      : `showing ${requests.length} of requests_kept ${kept === null || kept === undefined ? EM_DASH : fmtInt(kept)}${lostCount > 0 ? ` · ${fmtInt(lostCount)} lost` : ''}`
   );
   const rows = $derived(
-    searchRequests(filterRequests(requests.map(mapRequestRow), finish), search)
+    searchRequests(filterRequests([...lostRows(lost), ...requests.map(mapRequestRow)], finish), search)
   );
   const filtered = $derived(finish !== 'all' || search.trim() !== '');
   const emptyMessage = $derived(
@@ -38,6 +40,7 @@
         <option value="error">error</option>
         <option value="disconnect">disconnect</option>
         <option value="rejected">rejected</option>
+        <option value="engine_lost">engine lost</option>
       </select>
     </label>
     <label>Search id
@@ -55,7 +58,7 @@
         <th scope="col">error class</th>
       </tr></thead>
       <tbody>
-        {#each rows as r (r.idFull)}
+        {#each rows as r, i (i + ':' + r.idFull)}
           <tr class={r.errorClass !== EM_DASH ? 'row-error' : ''}>
             <td><code title={r.idFull}>{r.idShort}</code></td>
             <td class="num">{r.time}</td>
