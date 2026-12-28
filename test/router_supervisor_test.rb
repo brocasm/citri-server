@@ -900,6 +900,22 @@ class RouterSupervisorTest < Minitest::Test
     assert_nil event[:prompt_tokens]
   end
 
+  # 10-SECURITY L-1: id from the relayed upstream snapshot is capped at 256.
+  def test_note_live_truncates_overlong_id_to_256
+    @supervisor.start('qwen4')
+    @supervisor.note_live('qwen4', id: 'x' * 300, prompt_tokens: 42)
+    assert_equal 'x' * 256, @supervisor.status('qwen4')[:live][:id]
+    assert_equal 42, @supervisor.status('qwen4')[:live][:prompt_tokens]
+  end
+
+  # 10-SECURITY L-2: non-numeric prompt_tokens from upstream becomes nil.
+  def test_note_live_non_numeric_prompt_tokens_becomes_nil
+    @supervisor.start('qwen4')
+    @supervisor.note_live('qwen4', id: 'chatcmpl-x', prompt_tokens: 'not-a-number')
+    assert_equal 'chatcmpl-x', @supervisor.status('qwen4')[:live][:id]
+    assert_nil @supervisor.status('qwen4')[:live][:prompt_tokens]
+  end
+
   def test_lost_ring_keeps_last_twenty_events_while_total_keeps_counting
     pids = []
     21.times do
