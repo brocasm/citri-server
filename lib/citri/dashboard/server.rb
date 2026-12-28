@@ -637,7 +637,9 @@ module Citri
 
         def install_signal_traps
           %w[INT TERM].each do |sig|
-            Signal.trap(sig) { Thread.new { stop } }
+            # Close the daemon socket, then restore DEFAULT and re-signal so the
+            # process actually exits (systemd Restart=always loads the new gems).
+            Signal.trap(sig) { Thread.new { stop; Signal.trap(sig, 'DEFAULT'); Process.kill(sig, Process.pid) } }
           end
         end
 
