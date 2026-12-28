@@ -857,6 +857,30 @@ class RouterSupervisorTest < Minitest::Test
     assert_equal 0, st[:lost_total]
   end
 
+  def test_end_request_cut_to_stopping_engine_records_one_terminated_loss
+    @supervisor.start('qwen4')
+    pid = @supervisor.status('qwen4')[:pid]
+    @supervisor.begin_request('qwen4')
+    # auto_switch fallthrough: the mounted engine is being stopped and its
+    # dead child answers 503, so the router ends the request with cut: true.
+    @supervisor.instance_variable_get(:@engines)['qwen4'][:state] = 'stopping'
+    @children[pid].alive = false
+    @supervisor.end_request('qwen4', cut: true)
+    st = @supervisor.status('qwen4')
+    assert_equal 1, st[:lost_total]
+    assert_equal 1, st[:lost].size
+    assert_equal 'terminated', st[:lost].first[:reason]
+    assert_equal pid, st[:lost].first[:pid]
+    assert_equal 1, st[:lost].first[:in_flight]
+
+    # Double cut: the loss_pid guard prevents a second event.
+    @supervisor.begin_request('qwen4')
+    @supervisor.end_request('qwen4', cut: true)
+    st = @supervisor.status('qwen4')
+    assert_equal 1, st[:lost_total]
+    assert_equal 1, st[:lost].size
+  end
+
   def test_start_preserves_lost_and_lost_total_across_entry_rebuild
     @supervisor.start('qwen4')
     first_pid = @supervisor.status('qwen4')[:pid]
