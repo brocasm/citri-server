@@ -61,6 +61,25 @@ export function stepLabel(step) {
   return whitelistLabel(ENGINE_STEP_LABELS, step);
 }
 
+// Update progress (09-PLAN decision 4) — distinct from ENGINE_STEP_LABELS and
+// from PHASE_LABELS (live prefill|thinking|writing|tool_call vocabulary).
+export const UPDATE_STEP_LABELS = Object.freeze({
+  fetching: 'Fetching', verifying: 'Verifying', installing: 'Installing',
+  ready: 'Ready', failed: 'Failed'
+});
+
+export const UPDATE_PHASE_LABELS = Object.freeze({
+  installing: 'Installing', failed: 'Failed', done: 'Complete'
+});
+
+export function updateStepLabel(step) {
+  return whitelistLabel(UPDATE_STEP_LABELS, step);
+}
+
+export function updatePhaseLabel(phase) {
+  return whitelistLabel(UPDATE_PHASE_LABELS, phase);
+}
+
 export const TRANSIENT_PHASES = Object.freeze(['stopping', 'starting', 'waiting_ready', 'restarting']);
 
 export function isTransientPhase(phase) {
