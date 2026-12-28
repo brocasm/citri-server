@@ -4,7 +4,7 @@
   import { createLive } from '#lib/live.svelte.js';
   import { createControls } from '#lib/controls.svelte.js';
   import { currentTheme, setTheme, dropsEnabled, setDrops } from '#lib/prefs.js';
-  import { EM_DASH, TRANSPORT_LABELS, phaseBadge, phaseLabel, phaseVariant, timeLabel } from '#lib/derive.js';
+  import { EM_DASH, TRANSPORT_LABELS, engineStatus, phaseLabel, timeLabel } from '#lib/derive.js';
   import LiveView from '#lib/LiveView.svelte';
   import RequestsView from '#lib/RequestsView.svelte';
   import StatsView from '#lib/StatsView.svelte';
@@ -50,8 +50,7 @@
 
   const transportLabel = $derived(TRANSPORT_LABELS[live.status] || TRANSPORT_LABELS.connecting);
   const badgeVariant = $derived(BADGE_VARIANT[live.status] || 'secondary');
-  const stateBadge = $derived(phaseBadge(live.snapshot?.live));
-  const stateVariant = $derived(phaseVariant(live.snapshot?.live));
+  const engineState = $derived(engineStatus(live.snapshot));
   const footerText = $derived(FOOTER_TEXT[live.status] || FOOTER_TEXT.connecting);
   const updatedLabel = $derived(live.updatedAt === null ? EM_DASH : timeLabel(live.updatedAt / 1000));
   const phaseAnnouncement = $derived.by(() => {
@@ -61,6 +60,7 @@
     return p === EM_DASH ? '' : `, ${p}`;
   });
   const dimmed = $derived(live.status === 'stale' || live.status === 'offline');
+  const engineAnnouncement = $derived(engineState.active ? `, ${engineState.label}` : '');
 </script>
 
 <main>
@@ -74,13 +74,13 @@
     </button>
     <div class="head-badges">
       <span class={`badge ${badgeVariant}`}>{transportLabel}</span>
-      <span class={`badge ${stateVariant}`}>{stateBadge}</span>
+      <span class={`badge ${engineState.variant}`}>{engineState.label}</span>
     </div>
   </header>
 
   <!-- The single sr-only live region (connection + phase); visual badges carry
        no role=status/aria-live (PLAN §4). -->
-  <p class="sr-only" role="status" aria-live="polite">{transportLabel}{phaseAnnouncement}</p>
+  <p class="sr-only" role="status" aria-live="polite">{transportLabel}{phaseAnnouncement}{engineAnnouncement}</p>
 
   <div class={dimmed ? 'dimmed' : ''}>
     <Tabs.Root bind:value={tab} class="w-full">

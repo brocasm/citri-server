@@ -4,8 +4,8 @@
   import Counter from './Counter.svelte';
   import {
     EM_DASH, agg, contextInfo, decodeInfo, draftsView, elapsedAnchor,
-    finishCounts, fmt, fmtInt, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
-    ramInfo, totalsView, tweenDuration
+    engineStatus, finishCounts, fmt, fmtInt, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
+    ramInfo, timeLabel, totalsView, tweenDuration
   } from '#lib/derive.js';
 
   let { snapshot = null, status = 'connecting', intervalMs = 2000, dropsEnabled = true, onDropsChange = () => {}, queued = null } = $props();
@@ -21,11 +21,16 @@
   const totals = $derived(snapshot ? snapshot.totals : null);
   const stats = $derived(snapshot ? snapshot.stats : null);
   const newest = $derived(snapshot && snapshot.requests && snapshot.requests[0] ? snapshot.requests[0] : null);
-  const fc = $derived(finishCounts(snapshot ? snapshot.finish_counts : null));
+  const fc = $derived(finishCounts(snapshot ? snapshot.finish_counts : null, snapshot ? snapshot.lost : null));
   const tv = $derived(totalsView(totals));
   const pre = $derived(prefillInfo(live));
   const dec = $derived(decodeInfo(live));
   const timing = $derived(prefillTiming(live));
+  const engineAlert = $derived(engineStatus(snapshot));
+  const lost = $derived(snapshot && snapshot.lost ? snapshot.lost : null);
+  const lostTotal = $derived(lost && typeof lost.total === 'number' && Number.isFinite(lost.total) ? lost.total : 0);
+  const lastLoss = $derived(lost && Array.isArray(lost.events) && lost.events.length > 0 ? lost.events[lost.events.length - 1] : null);
+  const showTrace = $derived(lostTotal > 0 || engineAlert.active);
 
   // Elapsed ticks locally between SSE snapshots: anchor on each snapshot, then
   // interpolate from a 250 ms clock that only runs while busy and visible.
@@ -50,7 +55,7 @@
     tick; // re-read the clock counter so each tick re-evaluates
     return anchor ? `${fmt(anchor.base + (Date.now() - anchor.at) / 1000, 1)} s` : EM_DASH;
   });
-  const bar = $derived(progressbarAttrs(live));
+  const bar = $derived(progressbarAttrs(live, snapshot ? snapshot.engine_state : null));
   const duration = $derived(tweenDuration(intervalMs));
   const phaseColor = $derived(
     !live || !live.busy ? 'var(--muted)' :
@@ -127,6 +132,21 @@
   {/if}
 </section>
 
+{#if showTrace}
+<section class="card" aria-label="Engine status">
+  <div class="wip-head"><h2>Engine status</h2><span class={`badge ${engineAlert.variant}`}>{engineAlert.label}</span></div>
+  {#if lostTotal > 0}
+    <p class="side-line">Engine lost — {fmtInt(lostTotal)} request{lostTotal === 1 ? '' : 's'} interrupted</p>
+  {/if}
+  {#if lastLoss}
+    <p class="side-line num">{timeLabel(lastLoss.at)} · {lastLoss.backend} · pid {fmtInt(lastLoss.pid)} · prompt {fmtInt(lastLoss.prompt_tokens)}</p>
+  {/if}
+  {#if snapshot?.instance}
+    <p class="side-line">Instance: {snapshot.instance.backend} · pid {fmtInt(snapshot.instance.pid)}</p>
+  {/if}
+</section>
+{/if}
+
 <section class="grid pair">
   <div class="card">
     <div class="wip-head">
@@ -196,6 +216,6 @@
       <div><span class="label">Cache usage</span><span class="value num">{tv.cacheUsage}</span></div>
     </div>
     <p class="side-line num">Drafts: {draftsView(totals)}</p>
-    <p class="side-line num">Recent activity: stop {fc.stop} · error {fc.error} · disconnect {fc.disconnect} · rejected {fc.rejected}</p>
+    <p class="side-line num">Recent activity: stop {fc.stop} · error {fc.error} · disconnect {fc.disconnect} · rejected {fc.rejected} · engine lost {fc.engine_lost}</p>
   </div>
 </section>
