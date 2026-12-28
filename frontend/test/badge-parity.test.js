@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { phaseBadge, phaseVariant } from '../src/lib/derive.js';
+import { engineStatus, phaseBadge, phaseVariant } from '../src/lib/derive.js';
 
 // HF12: the header state badge must be an exact copy of the WIP card badge —
 // both derive text+variant from the single source of truth in derive.js, and
@@ -37,18 +37,33 @@ test('phaseBadge/phaseVariant: no snapshot → — / secondary', () => {
   assert.equal(phaseVariant(null), 'secondary');
 });
 
-test('+page.svelte consumes phaseBadge/phaseVariant — no divergent state logic', () => {
+test('+page.svelte consumes engineStatus — no raw phaseBadge/phaseVariant, no divergent state logic', () => {
   const src = readFileSync(new URL('../src/routes/+page.svelte', import.meta.url), 'utf8');
-  assert.match(src, /phaseBadge/);
-  assert.match(src, /phaseVariant/);
+  assert.match(src, /engineStatus/);
+  assert.doesNotMatch(src, /phaseBadge\(/);
+  assert.doesNotMatch(src, /phaseVariant\(/);
   assert.doesNotMatch(src, /STATE_VARIANT\[live\.snapshot/);
   assert.doesNotMatch(src, /live\.snapshot\?\.live\.state \|\| EM_DASH/);
 });
 
-test('LiveView.svelte consumes phaseBadge/phaseVariant — single source', () => {
+test('LiveView.svelte consumes phaseBadge/phaseVariant for the WIP badge and engineStatus for the trace card', () => {
   const src = readFileSync(new URL('../src/lib/LiveView.svelte', import.meta.url), 'utf8');
   assert.match(src, /phaseBadge\(live\)/);
   assert.match(src, /phaseVariant\(live\)/);
+  assert.match(src, /engineStatus\(snapshot\)/);
+});
+
+test('engineStatus parity: healthy snapshot delegates unchanged to phaseBadge/phaseVariant', () => {
+  const liveObj = live({ busy: true, state: 'decode', phase: 'writing' });
+  const snap = { live: liveObj, engine_state: 'ready', lost: { total: 0 } };
+  assert.deepEqual(engineStatus(snap), { label: phaseBadge(liveObj), variant: phaseVariant(liveObj), active: false });
+  const idle = { live: live({ busy: false }), engine_state: 'ready', lost: { total: 0 } };
+  assert.deepEqual(engineStatus(idle), { label: phaseBadge(idle.live), variant: phaseVariant(idle.live), active: false });
+});
+
+test('engineStatus: engine_lost / non-ready engine_state activates the trace card', () => {
+  assert.equal(engineStatus({ live: null, engine_state: 'ready', lost: { total: 2 } }).active, true);
+  assert.equal(engineStatus({ live: null, engine_state: 'restarting', lost: { total: 0 } }).active, true);
 });
 
 test('app.css pushes header badges to the right', () => {
