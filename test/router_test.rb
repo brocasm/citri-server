@@ -500,7 +500,9 @@ class RouterTest < Minitest::Test
     status, _headers, body = server.call(env_for('/control/status'))
     assert_equal 200, status
     assert_equal({ 'ok' => true, 'action' => 'status', 'backends' => [], 'queued' => 0,
-                   'publisher_reachable' => false }, JSON.parse(read_body(body)))
+                   'publisher_reachable' => false, 'metrics_backend' => nil,
+                   'serving_backend' => nil, 'metrics_backend_mismatch' => false },
+                  JSON.parse(read_body(body)))
   end
 
   # P5-D9: /control/status must report publisher_reachable from the active
@@ -539,7 +541,9 @@ class RouterTest < Minitest::Test
     assert_equal 200, status
     # HF17 adds `queued` and P5-D9 adds `publisher_reachable` on top of the untouched payload.
     assert_equal({ 'ok' => true, 'action' => 'status', 'backends' => [], 'queued' => 0,
-                   'publisher_reachable' => false }, JSON.parse(read_body(body)))
+                   'publisher_reachable' => false, 'metrics_backend' => nil,
+                   'serving_backend' => nil, 'metrics_backend_mismatch' => false },
+                  JSON.parse(read_body(body)))
   end
 
   def test_unknown_model_without_mounted_engine_is_503
@@ -860,6 +864,61 @@ class RouterTest < Minitest::Test
     status, _headers, body = server.call(env_for('/metrics'))
     assert_equal 200, status
     assert_equal 'not-json', read_body(body), 'non-JSON upstream passes through byte-identical'
+  end
+
+  def test_metrics_overlay_reports_metrics_backend_and_mismatch_when_not_mounted
+    snap = '{"engine":{},"live":null,"requests":[],"totals":{},"stats":{},' \
+           '"finish_counts":{},"requests_kept":0}'
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, [snap]])
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: 1767000000, phase_since: 1767000001,
+                   models: ['qwen3-32b'] },
+      'muse' => { state: 'ready', port: 9123, started_at: 1767000000, phase_since: 1767000001,
+                  models: ['muse'] }
+    )
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: '{"model":"muse"}'))
+    _status, _headers, body = server.call(env_for('/metrics'))
+    parsed = JSON.parse(read_body(body))
+    assert_equal 'muse', parsed['metrics_backend']
+    assert_equal 'muse', parsed['serving_backend']
+    assert_equal true, parsed['metrics_backend_mismatch'],
+                 'metrics relayed from the last routed engine, not the mounted one'
+  end
+
+  def test_metrics_overlay_mismatch_false_when_metrics_source_is_mounted
+    snap = '{"engine":{},"live":null,"requests":[],"totals":{},"stats":{},' \
+           '"finish_counts":{},"requests_kept":0}'
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, [snap]])
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: 1767000000, phase_since: 1767000001,
+                   models: ['qwen3-32b'] },
+      'muse' => { state: 'ready', port: 9123, started_at: 1767000000, phase_since: 1767000001,
+                  models: ['muse'] }
+    )
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    _status, _headers, body = server.call(env_for('/metrics'))
+    parsed = JSON.parse(read_body(body))
+    assert_equal 'qwen4', parsed['metrics_backend']
+    assert_equal 'qwen4', parsed['serving_backend']
+    assert_equal false, parsed['metrics_backend_mismatch'],
+                 'no routing yet: metrics fall back to the mounted engine'
+  end
+
+  def test_control_status_reports_metrics_backend_and_mismatch
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status', backends: [{ 'backend' => 'qwen4' }] }
+    end
+    supervisor = FakeSupervisor.new(
+      'qwen4' => { state: 'ready', port: 9130, started_at: 1767000000, requests: 1 },
+      'muse' => { state: 'ready', port: 9123, started_at: 1767000000, requests: 2 }
+    )
+    server = build_server(supervisor: supervisor, server_handler: bridge)
+    _status, _headers, body = server.call(env_for('/control/status'))
+    parsed = JSON.parse(read_body(body))
+    assert_equal 'qwen4', parsed['metrics_backend']
+    assert_equal 'qwen4', parsed['serving_backend']
+    assert_equal false, parsed['metrics_backend_mismatch']
   end
 
   def test_metrics_degraded_200_when_no_engine_ready
