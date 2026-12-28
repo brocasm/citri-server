@@ -28,6 +28,7 @@ module Citri
       TERM_GRACE = 15
       TERM_DEADLINE = 90
       JOURNAL_MAX = 20
+      LOST_MAX = 20
       BUSY_STATES = %w[starting waiting_ready ready restarting stopping].freeze
       RUNNING_STATES = %w[starting waiting_ready ready restarting].freeze
 
@@ -77,9 +78,13 @@ module Citri
 
           # HF15: requests counts requests routed to this backend; started_at
           # is stamped when the engine becomes ready (uptime anchor).
+          prior = @engines[backend]
           @engines[backend] = { ru: entry[:ru], models: entry[:models], pid: nil, pids: [], port: nil,
                                  state: 'starting', attempts: 0, log: +'',
-                                 requests: 0, started_at: nil, phase_since: nil, journal: [] }
+                                 requests: 0, started_at: nil, phase_since: nil, journal: [],
+                                 in_flight: 0, live: nil,
+                                 lost: prior ? Array(prior[:lost]) : [],
+                                 lost_total: prior ? prior[:lost_total].to_i : 0, loss_pid: nil }
           transition(@engines[backend], 'starting', step: 'starting')
         end
 
@@ -92,7 +97,7 @@ module Citri
       end
 
       # Stop the engine: TERM to the child pid, then `stopped`.
-      def stop(backend)
+      def stop(backend, reason: 'terminated')
         @mutex.synchronize do
           entry = @engines[backend]
           return { ok: false, code: 'invalid_backend', error: "unknown backend #{backend.inspect}" } unless entry
@@ -101,7 +106,7 @@ module Citri
           reset_journal(entry)
           transition(entry, 'stopping', step: 'stopping')
         end
-        terminate(backend)
+        terminate(backend, reason: reason)
         @mutex.synchronize { transition(@engines[backend], 'stopped', step: 'stopped') }
         { ok: true, code: nil }
       end
@@ -114,7 +119,7 @@ module Citri
         running.each_key do |name|
           next if name == backend
 
-          stop(name)
+          stop(name, reason: 'switch')
         end
         start(backend)
       end
@@ -136,7 +141,7 @@ module Citri
           reset_journal(entry)
           transition(entry, 'stopping', step: 'stopping')
         end
-        terminate(backend)
+        terminate(backend, reason: 'restart')
         backoff = @mutex.synchronize do
           entry[:attempts] += 1
           transition(entry, 'restarting', step: 'restarting', detail: "attempt #{entry[:attempts]}")
@@ -156,13 +161,46 @@ module Citri
         entry = @engines[backend]
         return nil unless entry
 
-        @mutex.synchronize { entry.dup }
+        @mutex.synchronize { copy_entry(entry) }
       end
 
       # Full table copy: {backend => entry-dup}.
       def statuses
-        @mutex.synchronize { @engines.transform_values(&:dup) }
+        @mutex.synchronize { @engines.transform_values { |entry| copy_entry(entry) } }
       end
+
+       # In-flight brackets: a routed request increments, its completion
+       # decrements (floored at zero). Best-effort, never raises on an
+       # unknown backend.
+       def begin_request(backend)
+         @mutex.synchronize do
+           entry = @engines[backend]
+           entry[:in_flight] = entry[:in_flight].to_i + 1 if entry
+         end
+       end
+
+       # `cut:` marks a forward that failed (5xx/exception) so a dead child
+       # is recorded as a loss before the decrement, via record_loss.
+       def end_request(backend, cut: false)
+         @mutex.synchronize do
+           entry = @engines[backend]
+           next unless entry
+
+           if cut && entry[:state] == 'ready' && entry[:pid] && dead?(entry[:pid])
+             record_loss(backend, entry, reason: 'engine_exited')
+           end
+           entry[:in_flight] = [entry[:in_flight].to_i - 1, 0].max
+         end
+       end
+
+       # Last observed live identity for this instance (id/prompt_tokens),
+       # frozen into the next loss event. Unknown backend is a no-op.
+       def note_live(backend, id: nil, prompt_tokens: nil)
+         @mutex.synchronize do
+           entry = @engines[backend]
+           entry[:live] = { id: id, prompt_tokens: prompt_tokens } if entry
+         end
+       end
 
       # HF15: count one completion request routed to `backend` (router calls
       # this at forward time — honest "requests routed to this backend").
@@ -274,7 +312,7 @@ module Citri
           # Not ready: the child is dead (engine_exited) or alive (timeout).
           pid = entry[:pid]
           @mutex.synchronize { transition(entry, 'stopping') } # no journal step
-          terminate(backend)
+          terminate(backend, reason: 'terminated')
           @mutex.synchronize do
             entry[:code] = result[:code]
             entry[:log_tail] = result[:log_tail] if result[:log_tail]
@@ -366,6 +404,7 @@ module Citri
             failed = @mutex.synchronize do
               entry = @engines[backend]
               if entry && entry[:pid] == pid && RUNNING_STATES.include?(entry[:state])
+                record_loss(backend, entry, reason: 'engine_exited')
                 entry[:code] = 'engine_exited'
                 entry[:log_tail] = log_tail(backend)
                 transition(entry, 'failed', step: 'failed', detail: 'engine_exited')
@@ -427,12 +466,15 @@ module Citri
       # TERM_GRACE, give up (state still advances) at TERM_DEADLINE. VRAM is
       # released at child death; `switch`/`restart` must not spawn the next
       # engine before that (muse 0.3.2 aborts boot when free VRAM is short).
-      def terminate(backend)
+      def terminate(backend, reason: 'terminated')
         entry = @engines[backend]
         pids = entry ? live_pids(entry) : []
         return if pids.empty? && !(entry && entry[:pid])
 
-        @mutex.synchronize { note(entry, 'terminating') }
+        @mutex.synchronize do
+          record_loss(backend, entry, reason: reason) if entry
+          note(entry, 'terminating')
+        end
         pids.each { |pid| @kill.call(pid, 'TERM') rescue nil }
         started = @clock.call
         killed = {}
@@ -488,6 +530,40 @@ module Citri
       # the same entry.
       def live_pids(entry)
         Array(entry[:pids]).select { |pid| @reap.call(pid) != true }
+      end
+
+      # Deep-ish copy of an entry for status/statuses: dup the entry, the
+      # `lost` array and each of its events, and the `live` hash, so callers
+      # can never mutate the table. Caller holds @mutex.
+      def copy_entry(entry)
+        copy = entry.dup
+        copy[:lost] = Array(entry[:lost]).map(&:dup)
+        copy[:live] = entry[:live].dup if entry[:live]
+        copy
+      end
+
+      # Record one lost-request event for `entry`. Caller holds @mutex.
+      # Guarded by pid: no pid, nothing in flight, or already marked for
+      # this instance (`loss_pid`) records nothing.
+      def record_loss(backend, entry, reason:)
+        pid = entry[:pid]
+        return if pid.nil? || entry[:in_flight].to_i <= 0 || entry[:loss_pid] == pid
+
+        event = { at: @clock.call, backend: backend.to_s, pid: pid, port: entry[:port],
+                  started_at: entry[:started_at], in_flight: entry[:in_flight].to_i,
+                  reason: reason.to_s, id: entry.dig(:live, :id),
+                  prompt_tokens: entry.dig(:live, :prompt_tokens) }
+        entry[:lost] = (Array(entry[:lost]) + [event]).last(LOST_MAX)
+        entry[:lost_total] = entry[:lost_total].to_i + 1
+        entry[:loss_pid] = pid
+        entry[:live] = nil
+      end
+
+      # Non-blocking dead probe: `@reap` raising (e.g. ESRCH) means not dead.
+      def dead?(pid)
+        @reap.call(pid) == true
+      rescue StandardError
+        false
       end
 
       # VRAM gate: before any spawn, wait until the probe reports used VRAM
