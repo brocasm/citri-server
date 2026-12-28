@@ -228,3 +228,30 @@ horodaté, erreurs lisibles. Décisions PO :
 
 Details: `.planning/notes/EXPLORE-update-log-tail-2026-12-28.md`.
 Prêt pour `/gsd-discuss-phase` 9.
+
+### Phase 10: Recorder resilient — perte de requête visible (Completed ✅ 2026-12-28)
+
+PO direction (debug `ora-prefill-stuck`, 2026-12-28) : avec le backend ora,
+des requêtes WIP en prefill long (ex. 73k tokens) disparaissaient sans être
+comptabilisées (ni `requests kept`, ni tableau `requests`). Cause confirmée :
+le `Recorder` est purement en mémoire dans le processus enfant ; sa perte
+(KILL après `TERM_GRACE = 15 s` / crash / OOM / switch) effaçait silencieusement
+le WIP + l'historique. Scope **dashboard uniquement** (PO) : le backend ora
+reste en backlog diagnostic prod (`.planning/BACKLOG.md` du repo ora,
+BF-ORA-01).
+
+- [x] R-44: Trace `engine_lost` — le superviseur tient l'état in-flight et
+  enregistre une perte visible quand un moteur meurt/est remplacé avec un WIP
+  actif ; `requests_kept` / tableau `requests` ne perdent plus une requête sans
+  trace (10-01 `704794b`, 10-02 `cae70bd`).
+- [x] R-45: Corrélation backend — `/metrics`/`/metrics/stream` désignent le
+  backend qui sert (dernier routé, sinon `mounted`), avec `instance` /
+  `serving_backend` / `engine_state` / `lost` additifs ; `engine_state`
+  distingue redémarrage/déconnexion de `idle`.
+- [x] R-46: UI — `LiveView`/`RequestsView` distinguent redémarrage/déconnexion/
+  idle ; vérification light/dark + busy/generating (8 captures, 10-05).
+
+Details: `.planning/debug/ora-prefill-stuck.md` (root cause, evidence, scope) ;
+`.planning/phases/10-recorder-resilient/` (CONTEXT, PLAN, RESEARCH, SECURITY,
+REVIEW, VERIFICATION). Mergée via PR #17 (`aa62ff9`, HEAD `31779bd`) ; gate :
+Ruby 491 runs / 2913 assertions / 0 failures, frontend 216/216.
