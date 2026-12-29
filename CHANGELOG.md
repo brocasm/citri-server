@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## v0.1.13 — 2026-12-29
+
 ### Added
 - HF25 Recorder `engine_lost`: closing the engine child with a request still
   in flight now appends a visible `finish: 'engine_lost'` history entry
