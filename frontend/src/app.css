@@ -184,6 +184,11 @@ html[data-theme="light"] {
   .wip-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .wip-head h2 { margin: 0; }
   .drops-control { display: flex; align-items: center; gap: 8px; font-size: 10px; }
+  .queue-drops { display: flex; align-items: center; gap: 3px; }
+  .queue-drop {
+    width: 10px; height: 12px;
+    fill: var(--juice); stroke: var(--citron-peel, var(--juice)); stroke-width: 1;
+  }
   .wip-body { display: flex; gap: 16px; align-items: stretch; }
   .citri-col {
     flex: 0 0 190px; display: flex; flex-direction: column; align-items: center;
