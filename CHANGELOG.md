@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Engine-loss visibility: supervisor `lost` tracking, `/metrics` snapshot overlay (`instance`/`serving_backend`/`engine_state`/`lost`) with degraded 200, LiveView engine-status trace card and `engine_lost` filter in RequestsView.
 
 ### Changed
+- Recorder history: a `:start` arriving before the previous request's `:finish`
+  no longer discards that request — superseded active requests are buffered
+  until their real `:finish` completes the entry (or `close` flushes them as
+  `engine_lost`), so history, totals, stats and finish counts keep every
+  treated request without fabricating usage values.
+- WIP header: the text "x in flight at the router" is replaced by one lemon
+  drop per request waiting for the engine slot (`queuedExtra`), and
+  `queuedExtra` is clamped to a non-negative integer.
 - Control daemon plan now follows the discovered catalog (boot-time
   `Catalog.discover` injected into the daemon): any discovered backend —
   e.g. `ora` — is reportable via `/control/status` and controllable via

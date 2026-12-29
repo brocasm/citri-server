@@ -22,7 +22,9 @@
   // engine-slot wait is derived (queued - busy), not measured; upgrade when
   // upstream exposes `queued` on /slots (.planning/upstream-queue-issue.md).
   const queuedExtra = $derived(
-    queuedValue !== null && queuedValue > (live?.busy ? 1 : 0) ? queuedValue - (live?.busy ? 1 : 0) : 0
+    queuedValue !== null
+      ? Math.max(0, Math.floor(queuedValue - (live?.busy ? 1 : 0)))
+      : 0
   );
 
   const live = $derived(snapshot ? snapshot.live : null);
@@ -164,7 +166,13 @@
     <div class="wip-head">
       <h2>Work in progress</h2>
       {#if queuedExtra > 0}
-        <p class="side-line num">{fmtInt(queuedValue)} in flight at the router · {fmtInt(queuedExtra)} waiting for the engine slot</p>
+        <div class="queue-drops" role="img" aria-label={`${fmtInt(queuedExtra)} waiting for the engine slot`}>
+          {#each Array(queuedExtra) as _, i (i)}
+            <svg class="queue-drop" viewBox="-8 0 16 17" aria-hidden="true">
+              <path d="M0 0 C5 8 8 12 8 17 A8 8 0 0 1 -8 17 C-8 12 -5 8 0 0 Z" />
+            </svg>
+          {/each}
+        </div>
       {/if}
       <div class="drops-control">
         <Switch.Root
