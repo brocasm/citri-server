@@ -75,6 +75,7 @@ module Citri
         @totals = { requests: 0, prompt_tokens: 0, cached_tokens: 0, output_tokens: 0,
                     prompt_ms: 0.0, decode_ms: 0.0, drafts_offered: 0, drafts_accepted: 0 }
         @active = nil
+        @superseded = {}
         @last_prompt_tokens = 0
         @version = 0
         @subscribers = 0
@@ -121,6 +122,8 @@ module Citri
         @lock.synchronize do
           unless @closing
             @closing = true
+            @superseded.each_value { |stale| handle_engine_lost(stale) }
+            @superseded.clear
             handle_engine_lost if @active
           end
           @cv.broadcast
@@ -209,10 +212,14 @@ module Citri
         id = fields[:id]
         return unless id.is_a?(String)
 
-        warn "citri-server: dropping stale active request #{@active[:id]}" if @active
+        short_id = string_value(id, 256)
+        if @active
+          warn "citri-server: superseding active request #{@active[:id]} (awaiting its :finish)"
+          @superseded[@active[:id]] = @active if @active[:id] != short_id
+        end
         prompt = int_value(fields[:prompt_tokens], 0)
         @active = {
-          id: string_value(id, 256), state: 'prefill', phase: 'prefill',
+          id: short_id, state: 'prefill', phase: 'prefill',
           started_at: @monotonic_clock.call,
           wall_time: @wall_clock.call.round(3),
           prompt_tokens: prompt, total: prompt, processed: 0,
@@ -251,11 +258,16 @@ module Citri
       end
 
       def handle_finish(fields)
-        active = @active
-        return unless active
-
         id = fields[:id]
-        return unless id.is_a?(String) && string_value(id, 256) == active[:id]
+        return unless id.is_a?(String)
+
+        short_id = string_value(id, 256)
+        active = if @active && @active[:id] == short_id
+                   @active
+                 else
+                   @superseded.delete(short_id)
+                 end
+        return unless active
 
         usage = fields[:usage].is_a?(Hash) ? fields[:usage] : nil
         timings = fields[:timings].is_a?(Hash) ? fields[:timings] : nil
@@ -310,14 +322,13 @@ module Citri
         @totals[:drafts_offered] += entry[:drafts_offered]
         @totals[:drafts_accepted] += entry[:drafts_accepted]
         @last_prompt_tokens = entry[:prompt_tokens]
-        @active = nil
+        @active = nil if active.equal?(@active)
       end
 
       # The in-flight request at shutdown: a zero-usage history entry so the
       # requests table and totals count it instead of losing it. No usage was
       # ever observed, so every usage-derived field is 0/nil — never fabricated.
-      def handle_engine_lost
-        active = @active
+      def handle_engine_lost(active = @active)
         return unless active
 
         entry = {
@@ -338,7 +349,7 @@ module Citri
         @totals[:requests] += 1
         @totals[:prompt_tokens] += entry[:prompt_tokens]
         @last_prompt_tokens = entry[:prompt_tokens]
-        @active = nil
+        @active = nil if active.equal?(@active)
       end
 
       def compute_cache_cause(cached_tokens, cache_key, cache_session)

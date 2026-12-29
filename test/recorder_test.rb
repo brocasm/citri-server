@@ -841,4 +841,60 @@ class RecorderTest < Minitest::Test
     assert_equal 0, rec.snapshot[:requests_kept]
     assert_equal 0, rec.snapshot[:totals][:requests]
   end
+
+  def test_superseded_start_keeps_both_requests_when_finishes_arrive
+    engine = FakeEngine.new
+    mono = FakeClock.new(100.0)
+    rec = Recorder.new(engine, monotonic_clock: -> { mono.call })
+
+    quiet do
+      engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+      engine.emit(:progress, { id: ID_A, processed: 100, total: 100 })
+      engine.emit(:progress, { id: ID_A, field: :content })
+      mono.advance(1.0)
+      engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+      engine.emit(:progress, { id: ID_B, processed: 200, total: 200 })
+      mono.advance(1.0)
+      engine.emit(:finish, { id: ID_A, finish: 'stop',
+                             usage: { prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 20 } },
+                             timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
+      engine.emit(:finish, { id: ID_B, finish: 'disconnect',
+                             usage: { prompt_tokens: 200 },
+                             timings: { predicted_n: 7, prompt_ms: 15.0, predicted_ms: 30.0 } })
+    end
+
+    snap = rec.snapshot
+    assert_equal 2, snap[:requests_kept]
+    assert_equal [ID_B, ID_A], snap[:requests].map { |e| e[:id] }
+    assert_equal %w[disconnect stop], snap[:requests].map { |e| e[:finish] }
+    assert_equal [200, 100], snap[:requests].map { |e| e[:prompt_tokens] }
+    assert_equal [7, 5], snap[:requests].map { |e| e[:output_tokens] }
+    assert_equal [1.0, 2.0], snap[:requests].map { |e| e[:duration_s] }
+    assert_equal 2, snap[:totals][:requests]
+    assert_equal 300, snap[:totals][:prompt_tokens]
+    assert_equal 20, snap[:totals][:cached_tokens]
+    assert_equal 12, snap[:totals][:output_tokens]
+    assert_equal 25.0, snap[:totals][:prompt_ms]
+    assert_equal 50.0, snap[:totals][:decode_ms]
+    assert_equal 2, snap[:stats][:wall_s][:n]
+    assert_equal({ 'disconnect' => 1, 'stop' => 1 }, snap[:finish_counts])
+    assert_equal 'idle', snap[:live][:state]
+  end
+
+  def test_close_flushes_superseded_start_without_finish
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    quiet do
+      engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+      engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+      rec.close
+    end
+
+    snap = rec.snapshot
+    assert_equal 2, snap[:requests_kept]
+    assert_equal 2, snap[:totals][:requests]
+    assert_equal [ID_B, ID_A], snap[:requests].map { |e| e[:id] }
+    assert_equal %w[engine_lost engine_lost], snap[:requests].map { |e| e[:finish] }
+    assert_equal({ 'engine_lost' => 2 }, snap[:finish_counts])
+  end
 end

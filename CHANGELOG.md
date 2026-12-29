@@ -6,12 +6,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-## v0.1.12 — 2026-12-28
-
-## v0.1.11 — 2026-12-28
-
-## v0.1.10 — 2026-12-27
-
 ### Added
 - HF25 Recorder `engine_lost`: closing the engine child with a request still
   in flight now appends a visible `finish: 'engine_lost'` history entry
@@ -21,8 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend other than the mounted engine); the Live view notes the mismatch.
 - HF25 reject logging (citri-core): 400 `ArgumentError` rejections are now
   `warn`-logged in engine logs (message carries prompt_tokens/context_size).
-
-### Added
 - Oracomputing Muse-Glimmer-1.5-30B-Ora (3.1bpw) backend: `examples/config_ora.ru`
   resolves the model, DFlash-2 drafter and INT4 vision projector through
   `Citri::HFCache` (download + resume on first start); discoverable as backend
@@ -32,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings default-engine select: choose the engine started at the next citri-server boot (or None) via `CITRI_AUTOUP_BACKENDS`; `/control/settings` now exposes `default_engine` + `catalog`, and settings errors surface the server error code.
 
 ### Changed
+- Recorder history: a `:start` arriving before the previous request's `:finish`
+  no longer discards that request — superseded active requests are buffered
+  until their real `:finish` completes the entry (or `close` flushes them as
+  `engine_lost`), so history, totals, stats and finish counts keep every
+  treated request without fabricating usage values.
+- WIP header: the text "x in flight at the router" is replaced by one lemon
+  drop per request waiting for the engine slot (`queuedExtra`), and
+  `queuedExtra` is clamped to a non-negative integer.
 - Control daemon plan now follows the discovered catalog (boot-time
   `Catalog.discover` injected into the daemon): any discovered backend —
   e.g. `ora` — is reportable via `/control/status` and controllable via
