@@ -805,6 +805,93 @@ class ServerDaemonTest < Minitest::Test
     end
   end
 
+  # Auto-update logging: every step must reach the durable service log with
+  # gem NAME + VERSION (the Updater now passes version as detail), so journald
+  # can answer "quelle étape, quelle cible en cours" after the restart wipes
+  # the in-memory journal.
+  def test_update_step_details_reach_the_service_log
+    updater = FakeUpdater.new(steps: [['citri-server', 'installing', '0.2.1']])
+    restarts = []
+    daemon, thread, socket = update_daemon(updater: updater, restarts: restarts)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      sleep 0.1
+      log = @logger.string
+      assert_match(/update gem=citri-server step=installing detail=0\.2\.1/, log,
+                   "per-step line missing from the service log:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # Terminal outcome lines close the loop: success carries duration + the
+  # installed gem@version list; failure carries gem, code and duration.
+  def test_update_outcome_logs_installed_list_and_duration
+    updater = FakeUpdater.new
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      log = @logger.string
+      assert_match(/update ok duration_ms=\d+ installed=citri-server@0\.2\.1/, log,
+                   "success outcome line missing from the service log:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  def test_update_failure_logs_gem_code_and_duration
+    updater = FakeUpdater.new(result: { ok: false, installed: [],
+                                        failed: { gem: 'citri', code: 'install_failed' } })
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      log = @logger.string
+      assert_match(/update failed gem=citri code=install_failed duration_ms=\d+/, log,
+                   "failure outcome line missing from the service log:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # The restart step must be explicit in the log: "quelle étape, quelle cible".
+  # The daemon logs the trigger before firing on_restart; production's
+  # on_restart lambda logs its own TERM line before signalling (covered by the
+  # serve-level assertions below).
+  def test_restart_requested_is_logged_before_on_restart_fires
+    updater = FakeUpdater.new
+    restarts = []
+    daemon, thread, socket = update_daemon(updater: updater, restarts: restarts)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      sleep 0.1
+      log = @logger.string
+      assert_match(/update restart requested/, log,
+                   "restart-requested line missing from the service log:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # The journal is the UI contract and stays memory-only: the step lines go
+  # to the service log only, never to audit.jsonl (AUDIT_KEYS code-only rule).
+  def test_update_step_lines_never_reach_the_audit_file
+    updater = FakeUpdater.new(steps: [['citri-server', 'installing', '0.2.1']])
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      audit_text = File.read(@audit_path)
+      refute_match(/step=installing/, audit_text)
+      refute_match(/update restart requested/, audit_text)
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
   def test_update_without_confirm_is_rejected_and_updater_not_called
     updater = FakeUpdater.new
     restarts = []
@@ -1404,7 +1491,24 @@ class ServerServeMonolithTest < Minitest::Test
   def test_serve_without_supervisor_boots_with_production_wiring
     code, out, err = serve
     assert_equal 0, code, "serve must boot without an injected supervisor: #{err.string}"
-    assert_match(%r{listening on http://127\.0\.0\.1:\d+}, out.string)
+    assert_match(%r{listening on http://127\.0\.0\.1:\d+\s+\(citri-server #{Citri::Dashboard::VERSION}\)},
+                 out.string)
+  end
+
+  def test_restart_after_update_logs_before_killing
+    log = StringIO.new
+    killed = nil
+    original = Process.method(:kill)
+    begin
+      Process.define_singleton_method(:kill) { |sig, pid| killed = [sig, pid] }
+      Citri::Dashboard::Server.restart_after_update(stderr: log, delay: 0.01)
+      sleep 0.1
+    ensure
+      Process.singleton_class.send(:remove_method, :kill) rescue nil
+      Process.singleton_class.send(:define_method, :kill, original) rescue nil
+    end
+    assert_equal ['TERM', Process.pid], killed
+    assert_match(/control restart requested: TERM self pid=#{Regexp.escape(Process.pid.to_s)}/, log.string)
   end
 
   # P5 hotfix: the production wiring really spawns, kills and reaps an OS
@@ -1711,6 +1815,11 @@ class ServerInstallerTest < Minitest::Test
     assert_includes script, 'user="deploy"'
     assert_includes script, 'directory="/home/deploy/citri-server-live"'
     refute_includes script, '%{'
+    # Phase 11: supervise-daemon respawn (parity with systemd Restart=always)
+    assert_includes script, 'supervisor=supervise-daemon'
+    assert_includes script, 'respawn_delay=3'
+    assert_includes script, 'respawn_max=0'
+    refute_includes script, 'command_background='
     # systemd units stay absent under openrc
     refute File.exist?(unit_path('citri-server.service', service: 'systemd'))
   end

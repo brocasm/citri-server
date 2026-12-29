@@ -657,6 +657,44 @@ test('update() non-2xx response shows the failure message without touching error
   assert.equal(core.state.daemonDown, false);
 });
 
+test('update() non-2xx JSON code surfaces Update failed (<code>)', async () => {
+  for (const [body, expected] of [
+    [{ code: 'busy' }, 'Update failed (busy)'],
+    [{ code: 'timeout' }, 'Update failed (timeout)'],
+    [{ code: 'update_failed', error: 'update failed: citri (install_failed)' },
+     'Update failed: citri (install_failed)'],
+    [{ code: 'update_failed', error: '  update failed: citri (install_failed)  ' },
+     'Update failed: citri (install_failed)'],
+    [{ error: 'update failed: citri (install_failed)' }, 'Update failed: citri (install_failed)']
+  ]) {
+    const fetcher = updateFetcher({
+      actionResponse: { ok: false, status: 409, json: () => Promise.resolve(body) }
+    });
+    const clock = fakeClock();
+    const core = createControlsCore({
+      fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer
+    });
+    core.start();
+    await core.update();
+    assert.equal(core.state.updateMessage, expected, `body ${JSON.stringify(body)}`);
+    assert.equal(core.state.error, null);
+    assert.equal(core.state.daemonDown, false);
+  }
+});
+
+test('update() non-2xx invalid JSON body keeps the generic failure message', async () => {
+  const fetcher = updateFetcher({
+    actionResponse: { ok: false, status: 500, json: () => Promise.reject(new Error('bad json')) }
+  });
+  const clock = fakeClock();
+  const core = createControlsCore({
+    fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  });
+  core.start();
+  await core.update();
+  assert.equal(core.state.updateMessage, 'Update failed — see the service log');
+});
+
 test('update() fetch rejection shows the restarting message and never throws', async () => {
   const fetcher = updateFetcher({ reject: true });
   const clock = fakeClock();

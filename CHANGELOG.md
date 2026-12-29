@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Engine-loss visibility: supervisor `lost` tracking, `/metrics` snapshot overlay (`instance`/`serving_backend`/`engine_state`/`lost`) with degraded 200, LiveView engine-status trace card and `engine_lost` filter in RequestsView.
 
 ### Changed
+- Update logging is explicit in the service log: per-step `update gem=… step=…`
+  lines, per-gem `outcome=installed/failed` lines with `duration_ms` and a
+  2048-byte stderr tail, and terminal `update ok` / `update failed` lines. The
+  UI update toast now surfaces the server `code`/`error` (e.g.
+  `Update failed (busy)`) instead of a generic message. `audit.jsonl` stays
+  code-only.
 - Recorder history: a `:start` arriving before the previous request's `:finish`
   no longer discards that request — superseded active requests are buffered
   until their real `:finish` completes the entry (or `close` flushes them as
@@ -44,6 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the Controls select lists the discovered backends.
 
 ### Fixed
+- Auto-update restart hardening: the INT/TERM trap now calls `exit!(0)` in an
+  `ensure` (even when `stop` raises, after a best-effort engine shutdown), so
+  systemd `Restart=always` / OpenRC `supervise-daemon` reliably reloads the new
+  gem. OpenRC templates now supervise the process (`supervisor=supervise-daemon`,
+  `respawn_delay=3`, `respawn_max=0`) instead of `command_background=false`,
+  and the boot log gains `(citri-server <VERSION>)` plus a restart-requested
+  line (`control restart requested: TERM self pid=...`) before TERM.
 - Restart after dashboard update: the production serve path now installs a
   terminating INT/TERM trap (`serve_thread` → `stop` + `exit!`) — the daemon
   previously swallowed TERM (closing only its unix socket), leaving a live

@@ -41,11 +41,14 @@ module Citri
         nil
       end
 
-      def initialize(gems: nil, config_dir: nil, http_get: nil, install: nil)
+      INSTALL_LOG_TAIL_MAX = 2048
+
+      def initialize(gems: nil, config_dir: nil, http_get: nil, install: nil, logger: nil)
         @gems = gems                       # explicit list for tests; nil = default_gems
         @config_dir = config_dir           # nil = resolve via Config.load; false = no catalog
         @http_get = http_get || ->(url, max_bytes: nil) { RubyGems.get(url, max_bytes: max_bytes) }
         @install = install || method(:gem_install)
+        @logger = logger
       end
 
       # Contract hash; never raises:
@@ -57,38 +60,50 @@ module Citri
         Dir.mktmpdir do |dir|
           (@gems || default_gems).uniq.each do |gem|
             current_gem = gem
+            gem_started = monotonic_ms
             emit_step(on_step, gem, 'fetching', nil)
             code, version, sha, bytes = fetch_gem(gem)
             unless code.nil?
               emit_step(on_step, gem, 'failed', code)
+              log_outcome(gem: gem, version: nil, outcome: 'failed',
+                          code: code, duration_ms: monotonic_ms - gem_started)
               return { ok: false, installed: installed, failed: { gem: gem, code: code } }
             end
             unless Digest::SHA256.hexdigest(bytes).casecmp?(sha)
               emit_step(on_step, gem, 'failed', 'checksum_mismatch')
+              log_outcome(gem: gem, version: version, outcome: 'failed',
+                          code: 'checksum_mismatch', duration_ms: monotonic_ms - gem_started)
               return { ok: false, installed: installed,
                        failed: { gem: gem, code: 'checksum_mismatch' } }
             end
 
             path = File.join(dir, "#{gem}-#{version}.gem")
-            emit_step(on_step, gem, 'verifying', nil)
+            emit_step(on_step, gem, 'verifying', "#{version} sha=#{sha[0, 12]}")
             begin
               File.write(path, bytes)
               File.chmod(0o600, path)
-              emit_step(on_step, gem, 'installing', nil)
+              emit_step(on_step, gem, 'installing', version)
               ok, err = @install.call(path)
             rescue StandardError
               emit_step(on_step, gem, 'failed', 'install_failed')
+              log_outcome(gem: gem, version: version, outcome: 'failed',
+                          code: 'install_failed', duration_ms: monotonic_ms - gem_started)
               return { ok: false, installed: installed,
                        failed: { gem: gem, code: 'install_failed' } }
             end
             unless ok
               emit_step(on_step, gem, 'failed', 'install_failed')
+              log_outcome(gem: gem, version: version, outcome: 'failed',
+                          code: 'install_failed', duration_ms: monotonic_ms - gem_started,
+                          tail: err)
               return { ok: false, installed: installed,
                        failed: { gem: gem, code: 'install_failed', log: err } }
             end
             self.class.refresh_gem_cache
             installed << { gem: gem, version: version }
-            emit_step(on_step, gem, 'ready', nil)
+            emit_step(on_step, gem, 'ready', version)
+            log_outcome(gem: gem, version: version, outcome: 'installed',
+                        duration_ms: monotonic_ms - gem_started)
           end
         end
         { ok: true, installed: installed }
@@ -117,7 +132,7 @@ module Citri
       end
 
       # argv-only gem install (no shell) under a pgroup timeout: TERM then KILL
-      # the process group. Returns [success_bool, err_string <= 200 chars].
+      # the process group. Returns [success_bool, err_string <= INSTALL_LOG_TAIL_MAX].
       def gem_install(path)
         gem_cli = File.join(RbConfig::CONFIG['bindir'], 'gem')
         argv = if File.executable?(gem_cli)
@@ -153,12 +168,29 @@ module Citri
         end
         ok = exit_status == 0
         err = stderr.to_s
-        [ok, err[0, 200]]
+        tail = err.bytesize > INSTALL_LOG_TAIL_MAX ? err.byteslice(-INSTALL_LOG_TAIL_MAX..) : err
+        [ok, tail.scrub]
       rescue StandardError => e
-        [false, e.class.name]
+        msg = "#{e.class}: #{e.message}"
+        [false, (msg.bytesize > INSTALL_LOG_TAIL_MAX ? msg.byteslice(-INSTALL_LOG_TAIL_MAX..) : msg).scrub]
       end
 
       private
+
+      def monotonic_ms
+        (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).round
+      end
+
+      # One durable outcome line per gem; a raising logger must never break
+      # the never-raises contract (helper runs after every emit_step).
+      def log_outcome(gem:, version:, outcome:, code: nil, duration_ms:, tail: nil)
+        return unless @logger
+
+        @logger.puts("update gem=#{gem} version=#{version || '-'} outcome=#{outcome} " \
+                     "code=#{code || '-'} duration_ms=#{duration_ms} tail=#{tail || '-'}")
+      rescue StandardError
+        nil
+      end
 
       # Step-callback dispatch for the daemon journal: nil callback is a
       # no-op; a raising callback must never break the never-raises contract.
