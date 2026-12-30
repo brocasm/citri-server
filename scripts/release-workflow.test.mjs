@@ -62,6 +62,51 @@ test('push runs inside an ephemeral ruby:3.3 container, never on the runner host
   assert.ok(step.includes('gem push'), 'container script must run gem push');
 });
 
+// --- prepare-release version derivation (regression: dev froze version.rb at
+// 0.1.11 while tags reached v0.1.13, so the next release computed v0.1.12) ---
+
+const PREPARE_STEP = '- name: prepare release';
+
+function prepareStep() {
+  const start = release.indexOf(PREPARE_STEP);
+  assert.ok(start !== -1, 'release.yml missing the prepare release step');
+  // The step runs to the end of the job's first step block; bound the slice at
+  // the next top-level step marker.
+  const end = release.indexOf('\n      - name:', start + PREPARE_STEP.length);
+  return release.slice(start, end === -1 ? undefined : end);
+}
+
+test('prepare step derives the version base from existing vX.Y.Z tags', () => {
+  const step = prepareStep();
+  assert.match(step, /git tag -l 'v\[0-9\]\*\.\[0-9\]\*\.\[0-9\]\*'/);
+  assert.match(step, /git tag -l[^\n]*\| sort -V \| tail -1/);
+  // The tag base must be the max of version.rb and the highest tag.
+  assert.match(step, /base=\$\(printf[^\n]*sort -V \| tail -1\)/);
+});
+
+test('prepare step computes the next tag from the derived base, not $cur alone', () => {
+  const step = prepareStep();
+  assert.match(step, /IFS=\. read -r maj min pat <<<"\$base"/);
+  assert.match(step, /tag="v\$maj\.\$min\.\$\(\(pat \+ 1\)\)"/);
+  // No leftover direct split of $cur feeding the tag computation.
+  assert.ok(!step.includes('IFS=. read -r maj min pat <<<"$cur"'), 'tag must not be derived solely from version.rb');
+});
+
+test('version.rb rewrite replaces any semver, not the literal $cur value', () => {
+  const step = prepareStep();
+  assert.ok(
+    step.includes("sed -i -E \"s/VERSION = '[0-9]+\\.[0-9]+\\.[0-9]+'/VERSION = '${tag#v}'/\""),
+    'sed must replace any semver with the new tag version'
+  );
+  assert.ok(!step.includes("sed -i \"s/VERSION = '$cur'/"), 'sed must not be pinned to the $cur literal');
+});
+
+test('prepare step keeps the remote-tag refusal guard as a safety net', () => {
+  const step = prepareStep();
+  assert.match(step, /git ls-remote --tags origin "refs\/tags\/\$tag"/);
+  assert.ok(step.includes('already exists — refusing to re-release'));
+});
+
 test('ci.yml runs the release-workflow static test', () => {
   assert.ok(ci.includes('scripts/release-workflow.test.mjs'), 'ci.yml must invoke release-workflow.test.mjs');
 });
