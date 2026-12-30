@@ -31,6 +31,10 @@ module Citri
 
       UPDATE_TTL_S = 300
 
+      # Bounded in-flight request pool (debug report §d): each entry is a small
+      # hash (~1-2 KB), so the cap keeps worst-case memory bounded (~128 KB).
+      IN_FLIGHT_LIMIT = 64
+
       NIL_UPDATE = { available: nil, latest: nil, checked_at: nil }.freeze
 
       attr_reader :keepalive_interval, :min_interval, :max_subscribers,
@@ -74,8 +78,14 @@ module Citri
         @history = []
         @totals = { requests: 0, prompt_tokens: 0, cached_tokens: 0, output_tokens: 0,
                     prompt_ms: 0.0, decode_ms: 0.0, drafts_offered: 0, drafts_accepted: 0 }
-        @active = nil
-        @superseded = {}
+        # Bounded FIFO pool of in-flight requests (arrival order). @live_id is
+        # the id of the request that LAST emitted :progress (the one holding the
+        # engine slot).
+        # shortcut: FIFO fallback approximates the slot holder until the first
+        # :progress; upgrade when upstream exposes slot acquisition (citri >= 0.2.0).
+        @queue = []
+        @live_id = nil
+        @evict_warned = false
         @last_prompt_tokens = 0
         @version = 0
         @subscribers = 0
@@ -122,9 +132,10 @@ module Citri
         @lock.synchronize do
           unless @closing
             @closing = true
-            @superseded.each_value { |stale| handle_engine_lost(stale) }
-            @superseded.clear
-            handle_engine_lost if @active
+            pending = @queue
+            @queue = []
+            @live_id = nil
+            pending.each { |req| handle_engine_lost(req) }
           end
           @cv.broadcast
         end
@@ -170,7 +181,8 @@ module Citri
         totals = nil
         last_prompt = 0
         @lock.synchronize do
-          active = @active && @active.dup
+          queued = @queue.find { |e| e[:id] == @live_id } || @queue.first
+          active = queued && queued.dup
           kept = @history.size
           entries = @history.map(&:dup)
           totals = @totals.dup
@@ -213,12 +225,23 @@ module Citri
         return unless id.is_a?(String)
 
         short_id = string_value(id, 256)
-        if @active
-          warn "citri-server: superseding active request #{@active[:id]} (awaiting its :finish)"
-          @superseded[@active[:id]] = @active if @active[:id] != short_id
+        # Pool full: drop the oldest entry that is not the live (progressing)
+        # request; never fabricate an engine_lost/usage entry for it (no :finish
+        # was observed). Warn once so a chronically full pool does not spam.
+        if @queue.size >= IN_FLIGHT_LIMIT
+          # Fallback keeps the bound when every entry carries the same id as
+          # @live_id (find returns nil then).
+          evict = @queue.find { |e| e[:id] != @live_id } || @queue.first
+          if evict
+            @queue.delete(evict)
+            unless @evict_warned
+              @evict_warned = true
+              warn "citri-server: in-flight pool full (#{IN_FLIGHT_LIMIT}); dropping queued request #{evict[:id]} (a late :finish for it will be ignored)"
+            end
+          end
         end
         prompt = int_value(fields[:prompt_tokens], 0)
-        @active = {
+        @queue << {
           id: short_id, state: 'prefill', phase: 'prefill',
           started_at: @monotonic_clock.call,
           wall_time: @wall_clock.call.round(3),
@@ -232,28 +255,33 @@ module Citri
       end
 
       def handle_progress(fields)
-        active = @active
-        return unless active
-
         id = fields[:id]
-        return unless id.is_a?(String) && string_value(id, 256) == active[:id]
+        return unless id.is_a?(String)
+
+        short_id = string_value(id, 256)
+        entry = @queue.find { |e| e[:id] == short_id }
+        return unless entry
+
+        # :progress is the only observer-visible proof the request holds the
+        # engine slot, so it becomes the live request.
+        @live_id = short_id
 
         if fields.key?(:field)
-          active[:state] = 'decode'
-          active[:phase] = PHASES[fields[:field]]
-          active[:output_pieces] += 1
-          active[:processed] = active[:total]
+          entry[:state] = 'decode'
+          entry[:phase] = PHASES[fields[:field]]
+          entry[:output_pieces] += 1
+          entry[:processed] = entry[:total]
         elsif fields.key?(:processed)
-          return if active[:state] == 'decode'
+          return if entry[:state] == 'decode'
 
-          if active[:prefill_t0].nil?
-            active[:prefill_t0] = @monotonic_clock.call
-            active[:prefill_base] = int_value(fields[:processed], 0)
+          if entry[:prefill_t0].nil?
+            entry[:prefill_t0] = @monotonic_clock.call
+            entry[:prefill_base] = int_value(fields[:processed], 0)
           end
-          active[:processed] = int_value(fields[:processed], active[:processed])
-          active[:total] = int_value(fields[:total], active[:total])
-          active[:prompt_tokens] = active[:total]
-          active[:park] = opt_int(fields, :cache_session) if fields.key?(:cache_session)
+          entry[:processed] = int_value(fields[:processed], entry[:processed])
+          entry[:total] = int_value(fields[:total], entry[:total])
+          entry[:prompt_tokens] = entry[:total]
+          entry[:park] = opt_int(fields, :cache_session) if fields.key?(:cache_session)
         end
       end
 
@@ -262,12 +290,11 @@ module Citri
         return unless id.is_a?(String)
 
         short_id = string_value(id, 256)
-        active = if @active && @active[:id] == short_id
-                   @active
-                 else
-                   @superseded.delete(short_id)
-                 end
-        return unless active
+        req = @queue.find { |e| e[:id] == short_id }
+        return unless req
+
+        @queue.delete(req)
+        @live_id = nil if @live_id == short_id
 
         usage = fields[:usage].is_a?(Hash) ? fields[:usage] : nil
         timings = fields[:timings].is_a?(Hash) ? fields[:timings] : nil
@@ -275,7 +302,7 @@ module Citri
         finish = fields[:finish].is_a?(String) ? string_value(fields[:finish], 64) : 'unknown'
         error_class = fields[:error].is_a?(String) ? string_value(fields[:error], 200) : nil
 
-        prompt_tokens = usage && usage[:prompt_tokens].is_a?(Integer) ? usage[:prompt_tokens] : active[:prompt_tokens]
+        prompt_tokens = usage && usage[:prompt_tokens].is_a?(Integer) ? usage[:prompt_tokens] : req[:prompt_tokens]
         cached_tokens = if usage && usage[:prompt_tokens_details].is_a?(Hash) &&
                            usage[:prompt_tokens_details][:cached_tokens].is_a?(Integer)
                           usage[:prompt_tokens_details][:cached_tokens]
@@ -293,14 +320,14 @@ module Citri
         drafts_offered = timings && timings[:draft_n].is_a?(Integer) ? timings[:draft_n] : 0
         drafts_accepted = timings && timings[:draft_n_accepted].is_a?(Integer) ? timings[:draft_n_accepted] : 0
 
-        cache_key = fields.key?(:cache_key) ? opt_string(fields, :cache_key) : active[:cache_key]
-        conversation_id = fields.key?(:conversation_id) ? opt_string(fields, :conversation_id) : active[:conversation_id]
-        cache_session = fields.key?(:cache_session) ? opt_int(fields, :cache_session) : active[:park]
+        cache_key = fields.key?(:cache_key) ? opt_string(fields, :cache_key) : req[:cache_key]
+        conversation_id = fields.key?(:conversation_id) ? opt_string(fields, :conversation_id) : req[:conversation_id]
+        cache_session = fields.key?(:cache_session) ? opt_int(fields, :cache_session) : req[:park]
         cache_cause = compute_cache_cause(cached_tokens, cache_key, cache_session)
 
         entry = {
-          id: active[:id], time: active[:wall_time],
-          duration_s: (@monotonic_clock.call - active[:started_at]).round(3),
+          id: req[:id], time: req[:wall_time],
+          duration_s: (@monotonic_clock.call - req[:started_at]).round(3),
           finish: finish,
           prompt_tokens: prompt_tokens, cached_tokens: cached_tokens, output_tokens: output_tokens,
           prompt_ms: prompt_ms, decode_ms: decode_ms,
@@ -322,26 +349,25 @@ module Citri
         @totals[:drafts_offered] += entry[:drafts_offered]
         @totals[:drafts_accepted] += entry[:drafts_accepted]
         @last_prompt_tokens = entry[:prompt_tokens]
-        @active = nil if active.equal?(@active)
       end
 
       # The in-flight request at shutdown: a zero-usage history entry so the
       # requests table and totals count it instead of losing it. No usage was
       # ever observed, so every usage-derived field is 0/nil — never fabricated.
-      def handle_engine_lost(active = @active)
-        return unless active
+      def handle_engine_lost(req)
+        return unless req
 
         entry = {
-          id: active[:id], time: active[:wall_time],
-          duration_s: (@monotonic_clock.call - active[:started_at]).round(3),
+          id: req[:id], time: req[:wall_time],
+          duration_s: (@monotonic_clock.call - req[:started_at]).round(3),
           finish: 'engine_lost',
-          prompt_tokens: active[:prompt_tokens], cached_tokens: 0, output_tokens: 0,
+          prompt_tokens: req[:prompt_tokens], cached_tokens: 0, output_tokens: 0,
           prompt_ms: 0.0, decode_ms: 0.0,
           prefill_tok_s: 0.0, decode_tok_s: 0.0,
           error_class: 'EngineLost',
           drafts_offered: 0, drafts_accepted: 0,
-          cache_key: active[:cache_key], conversation_id: active[:conversation_id],
-          cache_session: active[:park], cache_cause: nil
+          cache_key: req[:cache_key], conversation_id: req[:conversation_id],
+          cache_session: req[:park], cache_cause: nil
         }
 
         @history << entry
@@ -349,7 +375,6 @@ module Citri
         @totals[:requests] += 1
         @totals[:prompt_tokens] += entry[:prompt_tokens]
         @last_prompt_tokens = entry[:prompt_tokens]
-        @active = nil if active.equal?(@active)
       end
 
       def compute_cache_cause(cached_tokens, cache_key, cache_session)
