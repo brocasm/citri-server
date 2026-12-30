@@ -6,8 +6,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-## v0.1.13 — 2026-12-29
-
 ### Added
 - HF25 Recorder `engine_lost`: closing the engine child with a request still
   in flight now appends a visible `finish: 'engine_lost'` history entry
@@ -17,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend other than the mounted engine); the Live view notes the mismatch.
 - HF25 reject logging (citri-core): 400 `ArgumentError` rejections are now
   `warn`-logged in engine logs (message carries prompt_tokens/context_size).
+
+### Added
 - Oracomputing Muse-Glimmer-1.5-30B-Ora (3.1bpw) backend: `examples/config_ora.ru`
   resolves the model, DFlash-2 drafter and INT4 vision projector through
   `Citri::HFCache` (download + resume on first start); discoverable as backend
@@ -24,8 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scales vary within 256 weights, so the fast Q4_K recode raises RecodeError).
 - Switch progress: fine supervisor phases (`stopping`/`waiting_ready`/`restarting`), `/control/status` step journal + `log_tail` on failure, 1 s/5 s adaptive polling with `busy` held until stable, and the Engine control progress panel.
 - Settings default-engine select: choose the engine started at the next citri-server boot (or None) via `CITRI_AUTOUP_BACKENDS`; `/control/settings` now exposes `default_engine` + `catalog`, and settings errors surface the server error code.
+- Update progress: per-gem step journal in `/control/status` (`phase`/`journal`/`log_tail` on failure), 1 s polling with `busy` held until terminal, and the Info update progress panel.
+- Engine-loss visibility: supervisor `lost` tracking, `/metrics` snapshot overlay (`instance`/`serving_backend`/`engine_state`/`lost`) with degraded 200, LiveView engine-status trace card and `engine_lost` filter in RequestsView.
 
 ### Changed
+- Update logging is explicit in the service log: per-step `update gem=… step=…`
+  lines, per-gem `outcome=installed/failed` lines with `duration_ms` and a
+  2048-byte stderr tail, and terminal `update ok` / `update failed` lines. The
+  UI update toast now surfaces the server `code`/`error` (e.g.
+  `Update failed (busy)`) instead of a generic message. `audit.jsonl` stays
+  code-only.
 - Recorder history: a `:start` arriving before the previous request's `:finish`
   no longer discards that request — superseded active requests are buffered
   until their real `:finish` completes the entry (or `close` flushes them as
@@ -42,6 +50,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the Controls select lists the discovered backends.
 
 ### Fixed
+- WIP card no longer jumps to the last received request: the Recorder keeps a
+  bounded FIFO pool (cap 64) of in-flight requests instead of one `@active`
+  slot, so `live` stays on the request that emitted the latest `:progress`
+  (the slot holder) with a FIFO fallback before the first `:progress`, and a
+  queued `:start` no longer hides or freezes the processing request. `close`
+  flushes every queued request as `engine_lost`.
+- Auto-update restart hardening: the INT/TERM trap now calls `exit!(0)` in an
+  `ensure` (even when `stop` raises, after a best-effort engine shutdown), so
+  systemd `Restart=always` / OpenRC `supervise-daemon` reliably reloads the new
+  gem. The production `serve` path now wires the trap's graceful engine
+  shutdown (`on_shutdown` → supervisor `shutdown!`, blocking mode only), which
+  was previously never passed and never ran. OpenRC templates now supervise the
+  process (`supervisor=supervise-daemon`,
+  `respawn_delay=3`, `respawn_max=0`) instead of `command_background=false`,
+  and the boot log gains `(citri-server <VERSION>)` plus a restart-requested
+  line (`control restart requested: TERM self pid=...`) before TERM.
+- Restart after dashboard update: the production serve path now installs a
+  terminating INT/TERM trap (`serve_thread` → `stop` + `exit!`) — the daemon
+  previously swallowed TERM (closing only its unix socket), leaving a live
+  ruby process with no HTTP listener, so systemd `Restart=always` never
+  fired after an update and even a manual `systemctl restart` hung until the
+  wedged process was force-killed.
 - Supervisor reaper polls the non-blocking `reap` probe (WNOHANG in production)
   instead of treating one `false` as child death — a live, still-loading engine
   was wrongly marked `engine_exited` ~0.5 s after spawn.

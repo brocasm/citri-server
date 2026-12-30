@@ -315,7 +315,7 @@ class RecorderTest < Minitest::Test
     end
   end
 
-  def test_new_start_while_busy_discards_stale_live_without_history
+  def test_new_start_while_busy_keeps_processing_request_as_live
     engine = FakeEngine.new
     quiet do
       rec = Recorder.new(engine)
@@ -326,13 +326,147 @@ class RecorderTest < Minitest::Test
       snap = rec.snapshot
       assert_equal 0, snap[:requests_kept]
       live = snap[:live]
+      assert_equal ID_A, live[:id]
+      assert_equal 'prefill', live[:state]
+      assert_equal 100, live[:prompt_tokens]
+      assert_equal 50, live[:prompt_processed]
+      assert_equal 100, live[:prompt_total]
+      assert_equal 10, live[:max_output_tokens]
+    end
+  end
+
+  def test_queued_start_does_not_replace_live_processing_request
+    engine = FakeEngine.new
+    mono = FakeClock.new(100.0)
+    rec = Recorder.new(engine, monotonic_clock: -> { mono.call })
+
+    quiet do
+      engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+      engine.emit(:progress, { id: ID_A, processed: 50, total: 100 })
+      engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+
+      live = rec.snapshot[:live]
+      assert_equal ID_A, live[:id]
+      assert_equal 50, live[:prompt_processed]
+
+      engine.emit(:progress, { id: ID_A, processed: 80, total: 100 })
+      live = rec.snapshot[:live]
+      assert_equal ID_A, live[:id]
+      assert_equal 80, live[:prompt_processed]
+
+      engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
+                             timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
+      live = rec.snapshot[:live]
       assert_equal ID_B, live[:id]
       assert_equal 'prefill', live[:state]
-      assert_equal 200, live[:prompt_tokens]
-      assert_equal 0, live[:prompt_processed]
-      assert_equal 200, live[:prompt_total]
-      assert_equal 20, live[:max_output_tokens]
+
+      engine.emit(:finish, { id: ID_B, finish: 'stop', usage: { prompt_tokens: 200 },
+                             timings: { predicted_n: 7, prompt_ms: 15.0, predicted_ms: 30.0 } })
     end
+
+    snap = rec.snapshot
+    assert_equal 'idle', snap[:live][:state]
+    assert_equal [ID_B, ID_A], snap[:requests].map { |e| e[:id] }
+  end
+
+  def test_progress_of_queued_request_updates_its_own_pool_entry
+    engine = FakeEngine.new
+    mono = FakeClock.new(100.0)
+    rec = Recorder.new(engine, monotonic_clock: -> { mono.call })
+
+    quiet do
+      engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+      engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+      engine.emit(:progress, { id: ID_A, processed: 100, total: 100 })
+
+      live = rec.snapshot[:live]
+      assert_equal ID_A, live[:id]
+
+      engine.emit(:finish, { id: ID_B, finish: 'disconnect', usage: { prompt_tokens: 200 },
+                             timings: { predicted_n: 7, prompt_ms: 15.0, predicted_ms: 30.0 } })
+      snap = rec.snapshot
+      assert_equal 1, snap[:requests_kept]
+      assert_equal ID_B, snap[:requests].first[:id]
+      assert_equal 'disconnect', snap[:requests].first[:finish]
+      assert_equal ID_A, snap[:live][:id]
+      assert_equal 'prefill', snap[:live][:state]
+
+      engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
+                             timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
+    end
+
+    snap = rec.snapshot
+    assert_equal 'idle', snap[:live][:state]
+    assert_equal 2, snap[:requests_kept]
+    assert_equal [ID_A, ID_B], snap[:requests].map { |e| e[:id] }
+  end
+
+  def test_in_flight_pool_is_bounded
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+
+    quiet do
+      (Recorder::IN_FLIGHT_LIMIT + 40).times do |i|
+        engine.emit(:start, { id: "cmpl-#{i}", prompt_tokens: 10 + i, limit: 8 })
+      end
+      engine.emit(:progress, { id: "cmpl-#{Recorder::IN_FLIGHT_LIMIT + 39}", processed: 1, total: 49 })
+
+      live = rec.snapshot[:live]
+      assert_equal "cmpl-#{Recorder::IN_FLIGHT_LIMIT + 39}", live[:id]
+    end
+
+    snap = rec.snapshot
+    assert_equal 0, snap[:totals][:requests] # nothing finished yet; pool is bounded
+    rec.close
+    snap = rec.snapshot
+    assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:requests_kept]
+    assert_equal({ 'engine_lost' => Recorder::IN_FLIGHT_LIMIT }, snap[:finish_counts])
+    assert_equal 'idle', snap[:live][:state]
+  end
+
+  def test_in_flight_pool_stays_bounded_on_same_id_starts
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+
+    quiet do
+      # live_id set + every pool entry carrying the same id: the non-live
+      # eviction finds no candidate (all ids == @live_id), so the bound must
+      # still hold via the @queue.first fallback.
+      engine.emit(:start, { id: 'cmpl-dup', prompt_tokens: 10, limit: 8 })
+      engine.emit(:progress, { id: 'cmpl-dup', processed: 1, total: 10 })
+      (Recorder::IN_FLIGHT_LIMIT + 39).times do |i|
+        engine.emit(:start, { id: 'cmpl-dup', prompt_tokens: 10 + i, limit: 8 })
+      end
+
+      # Bounded pool => the live entry is still the progressing one.
+      assert_equal 'cmpl-dup', rec.snapshot[:live][:id]
+      rec.close
+      snap = rec.snapshot
+      # Bounded pool => close flushes exactly IN_FLIGHT_LIMIT engine_lost entries.
+      assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:requests_kept]
+      assert_equal({ 'engine_lost' => Recorder::IN_FLIGHT_LIMIT }, snap[:finish_counts])
+    end
+  end
+
+  def test_close_flushes_all_in_flight_requests
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+
+    quiet do
+      engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+      engine.emit(:progress, { id: ID_A, processed: 50, total: 100 })
+      engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+      engine.emit(:start, { id: 'cmpl-cccccccccccccccccccccccc', prompt_tokens: 300, limit: 30 })
+      rec.close
+    end
+
+    snap = rec.snapshot
+    assert_equal 3, snap[:requests_kept]
+    assert_equal({ 'engine_lost' => 3 }, snap[:finish_counts])
+    assert_equal ['cmpl-cccccccccccccccccccccccc', ID_B, ID_A], snap[:requests].map { |e| e[:id] }
+    assert_equal 300, snap[:requests].first[:prompt_tokens]
+    assert_equal 0, snap[:requests].first[:output_tokens]
+    assert_equal 'idle', snap[:live][:state]
   end
 
   def test_history_cap_and_snapshot_caps
@@ -594,6 +728,9 @@ class RecorderTest < Minitest::Test
       assert_equal 0, rec.snapshot[:live][:prompt_tokens]
 
       engine.emit(:start, { id: String.new("abc\xff", encoding: Encoding::ASCII_8BIT).force_encoding('UTF-8'), prompt_tokens: 5, limit: 8 })
+      # No :progress yet: live falls back to the oldest queued request ('inf');
+      # a :progress for 'abc' disambiguates the live request (report §b).
+      engine.emit(:progress, { id: 'abc', processed: 1, total: 5 })
       live = rec.snapshot[:live]
       assert_equal 'abc', live[:id]
       assert_equal Encoding::UTF_8, live[:id].encoding
@@ -853,11 +990,15 @@ class RecorderTest < Minitest::Test
       engine.emit(:progress, { id: ID_A, field: :content })
       mono.advance(1.0)
       engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+      # B arrived while A is still processing: live stays on A until A finishes.
+      assert_equal ID_A, rec.snapshot[:live][:id]
       engine.emit(:progress, { id: ID_B, processed: 200, total: 200 })
       mono.advance(1.0)
       engine.emit(:finish, { id: ID_A, finish: 'stop',
                              usage: { prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 20 } },
                              timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
+      # A finished: live falls back to the next queued request.
+      assert_equal ID_B, rec.snapshot[:live][:id]
       engine.emit(:finish, { id: ID_B, finish: 'disconnect',
                              usage: { prompt_tokens: 200 },
                              timings: { predicted_n: 7, prompt_ms: 15.0, predicted_ms: 30.0 } })
@@ -896,5 +1037,6 @@ class RecorderTest < Minitest::Test
     assert_equal [ID_B, ID_A], snap[:requests].map { |e| e[:id] }
     assert_equal %w[engine_lost engine_lost], snap[:requests].map { |e| e[:finish] }
     assert_equal({ 'engine_lost' => 2 }, snap[:finish_counts])
+    assert_equal 'idle', snap[:live][:state]
   end
 end

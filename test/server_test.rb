@@ -805,6 +805,93 @@ class ServerDaemonTest < Minitest::Test
     end
   end
 
+  # Auto-update logging: every step must reach the durable service log with
+  # gem NAME + VERSION (the Updater now passes version as detail), so journald
+  # can answer "quelle étape, quelle cible en cours" after the restart wipes
+  # the in-memory journal.
+  def test_update_step_details_reach_the_service_log
+    updater = FakeUpdater.new(steps: [['citri-server', 'installing', '0.2.1']])
+    restarts = []
+    daemon, thread, socket = update_daemon(updater: updater, restarts: restarts)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      sleep 0.1
+      log = @logger.string
+      assert_match(/update gem=citri-server step=installing detail=0\.2\.1/, log,
+                   "per-step line missing from the service log:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # Terminal outcome lines close the loop: success carries duration + the
+  # installed gem@version list; failure carries gem, code and duration.
+  def test_update_outcome_logs_installed_list_and_duration
+    updater = FakeUpdater.new
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      log = @logger.string
+      assert_match(/update ok duration_ms=\d+ installed=citri-server@0\.2\.1/, log,
+                   "success outcome line missing from the service log:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  def test_update_failure_logs_gem_code_and_duration
+    updater = FakeUpdater.new(result: { ok: false, installed: [],
+                                        failed: { gem: 'citri', code: 'install_failed' } })
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      log = @logger.string
+      assert_match(/update failed gem=citri code=install_failed duration_ms=\d+/, log,
+                   "failure outcome line missing from the service log:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # The restart step must be explicit in the log: "quelle étape, quelle cible".
+  # The daemon logs the trigger before firing on_restart; production's
+  # on_restart lambda logs its own TERM line before signalling (covered by the
+  # serve-level assertions below).
+  def test_restart_requested_is_logged_before_on_restart_fires
+    updater = FakeUpdater.new
+    restarts = []
+    daemon, thread, socket = update_daemon(updater: updater, restarts: restarts)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      sleep 0.1
+      log = @logger.string
+      assert_match(/update restart requested/, log,
+                   "restart-requested line missing from the service log:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # The journal is the UI contract and stays memory-only: the step lines go
+  # to the service log only, never to audit.jsonl (AUDIT_KEYS code-only rule).
+  def test_update_step_lines_never_reach_the_audit_file
+    updater = FakeUpdater.new(steps: [['citri-server', 'installing', '0.2.1']])
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      audit_text = File.read(@audit_path)
+      refute_match(/step=installing/, audit_text)
+      refute_match(/update restart requested/, audit_text)
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
   def test_update_without_confirm_is_rejected_and_updater_not_called
     updater = FakeUpdater.new
     restarts = []
@@ -1200,6 +1287,12 @@ class ServerServeMonolithTest < Minitest::Test
       { ok: true, code: nil }
     end
 
+    # Serve wiring contract: the graceful engine shutdown (supervisor.rb
+    # shutdown!) is reached through serve's on_shutdown hook.
+    def shutdown!
+      @calls << ['shutdown!', nil]
+    end
+
     # Autoup contract (W3-T3): starts known backends in order; unknown names
     # warn and are skipped, never recorded as a call. `names` is a list.
     def autoup!(names, logger: $stderr)
@@ -1254,11 +1347,11 @@ class ServerServeMonolithTest < Minitest::Test
     FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
   end
 
-  def serve(opts = {})
+  def serve(opts = {}, port = '0')
     out = StringIO.new
     err = StringIO.new
     code = Citri::Dashboard::Server.cli(
-      ['serve', '--conf', @conf, '--port', '0'], stdout: out, stderr: err, **opts
+      ['serve', '--conf', @conf, '--port', port], stdout: out, stderr: err, **opts
     )
     [code, out, err]
   end
@@ -1404,7 +1497,24 @@ class ServerServeMonolithTest < Minitest::Test
   def test_serve_without_supervisor_boots_with_production_wiring
     code, out, err = serve
     assert_equal 0, code, "serve must boot without an injected supervisor: #{err.string}"
-    assert_match(%r{listening on http://127\.0\.0\.1:\d+}, out.string)
+    assert_match(%r{listening on http://127\.0\.0\.1:\d+\s+\(citri-server #{Citri::Dashboard::VERSION}\)},
+                 out.string)
+  end
+
+  def test_restart_after_update_logs_before_killing
+    log = StringIO.new
+    killed = nil
+    original = Process.method(:kill)
+    begin
+      Process.define_singleton_method(:kill) { |sig, pid| killed = [sig, pid] }
+      Citri::Dashboard::Server.restart_after_update(stderr: log, delay: 0.01)
+      sleep 0.1
+    ensure
+      Process.singleton_class.send(:remove_method, :kill) rescue nil
+      Process.singleton_class.send(:define_method, :kill, original) rescue nil
+    end
+    assert_equal ['TERM', Process.pid], killed
+    assert_match(/control restart requested: TERM self pid=#{Regexp.escape(Process.pid.to_s)}/, log.string)
   end
 
   # P5 hotfix: the production wiring really spawns, kills and reaps an OS
@@ -1491,6 +1601,70 @@ class ServerServeMonolithTest < Minitest::Test
     res = Net::HTTP.start(uri.host, uri.port) { |http| http.get(uri.request_uri,
       'Authorization' => "Bearer tok-aaaa-1234") }
     assert_equal '200', res.code, '0.0.0.0 bind must still serve loopback clients'
+  end
+
+  # Review 11-REVIEW should-fix: production serve never passed `on_shutdown:`
+  # to Daemon.new, so the INT/TERM trap's best-effort graceful engine shutdown
+  # (trap chain, shutdown_test) never ran in production — the CHANGELOG and
+  # trap comments promised it. Blocking mode must wire the hook; ephemeral
+  # (--port 0) mode must not (same rule as on_restart).
+  def test_serve_blocking_mode_wires_on_shutdown_to_supervisor_shutdown
+    captured = nil
+    daemon_factory = lambda do |paths, runner, stderr, on_shutdown: nil|
+      daemon = Citri::Dashboard::Server::Daemon.new(
+        socket_path: paths[:socket_path], token_path: paths[:token_path],
+        audit_path: paths[:audit_path], runner: runner, logger: stderr,
+        on_shutdown: on_shutdown
+      )
+      captured = daemon
+      daemon
+    end
+    code, _out, err = serve_blocking_without_webrick(
+      { supervisor: @supervisor, daemon_factory: daemon_factory }
+    )
+    assert_equal 0, code, "blocking serve must exit cleanly: #{err.string}"
+
+    hook = captured&.instance_variable_get(:@on_shutdown)
+    refute_nil hook, 'blocking serve must wire on_shutdown into the Daemon'
+    hook.call
+    assert_includes @supervisor.calls, ['shutdown!', nil],
+                    'on_shutdown must terminate engines via supervisor shutdown!'
+  end
+
+  def test_serve_ephemeral_mode_does_not_wire_on_shutdown
+    captured = nil
+    daemon_factory = lambda do |paths, runner, stderr, on_shutdown: nil|
+      daemon = Citri::Dashboard::Server::Daemon.new(
+        socket_path: paths[:socket_path], token_path: paths[:token_path],
+        audit_path: paths[:audit_path], runner: runner, logger: stderr,
+        on_shutdown: on_shutdown
+      )
+      captured = daemon
+      daemon
+    end
+    code, _out, err = serve({ supervisor: @supervisor, daemon_factory: daemon_factory })
+    assert_equal 0, code, "ephemeral serve must exit cleanly: #{err.string}"
+
+    hook = captured&.instance_variable_get(:@on_shutdown)
+    assert_nil hook, '--port 0 (async) serve must not wire on_shutdown'
+  end
+
+  # Blocking-mode serve with WEBrick stubbed out (pattern:
+  # test_bind_server_passes_address_to_webrick): no real port bound, serve
+  # returns as soon as the block yields.
+  def serve_blocking_without_webrick(opts)
+    fake = Object.new
+    fake.define_singleton_method(:start) { nil }
+    handler = Rackup::Handler::WEBrick
+    original = handler.method(:run)
+    handler.define_singleton_method(:run) do |_app, _opts, &blk|
+      blk&.call(fake, 1)
+    end
+    begin
+      serve(opts, '1')
+    ensure
+      handler.define_singleton_method(:run, original)
+    end
   end
 end
 
@@ -1711,6 +1885,11 @@ class ServerInstallerTest < Minitest::Test
     assert_includes script, 'user="deploy"'
     assert_includes script, 'directory="/home/deploy/citri-server-live"'
     refute_includes script, '%{'
+    # Phase 11: supervise-daemon respawn (parity with systemd Restart=always)
+    assert_includes script, 'supervisor=supervise-daemon'
+    assert_includes script, 'respawn_delay=3'
+    assert_includes script, 'respawn_max=0'
+    refute_includes script, 'command_background='
     # systemd units stay absent under openrc
     refute File.exist?(unit_path('citri-server.service', service: 'systemd'))
   end

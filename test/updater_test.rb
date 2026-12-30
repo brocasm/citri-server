@@ -208,8 +208,9 @@ class UpdaterTest < Minitest::Test
     result, steps = run_update_with_steps(gems: %w[citri-server], http: http,
                                           install: ->(_path) { [true, ''] })
     assert_equal({ ok: true, installed: [{ gem: 'citri-server', version: '0.2.1' }] }, result)
-    assert_equal [['citri-server', 'fetching', nil], ['citri-server', 'verifying', nil],
-                  ['citri-server', 'installing', nil], ['citri-server', 'ready', nil]], steps
+    assert_equal [['citri-server', 'fetching', nil],
+                  ['citri-server', 'verifying', "0.2.1 sha=#{SHA[0, 12]}"],
+                  ['citri-server', 'installing', '0.2.1'], ['citri-server', 'ready', '0.2.1']], steps
   end
 
   def test_on_step_two_gems_first_ok_second_install_fails
@@ -222,10 +223,12 @@ class UpdaterTest < Minitest::Test
     result, steps = run_update_with_steps(gems: %w[citri-server citri], http: http, install: install)
     assert_equal false, result[:ok]
     assert_equal [{ gem: 'citri-server', version: '0.2.1' }], result[:installed]
-    assert_equal [['citri-server', 'fetching', nil], ['citri-server', 'verifying', nil],
-                  ['citri-server', 'installing', nil], ['citri-server', 'ready', nil],
-                  ['citri', 'fetching', nil], ['citri', 'verifying', nil],
-                  ['citri', 'installing', nil], ['citri', 'failed', 'install_failed']], steps
+    assert_equal [['citri-server', 'fetching', nil],
+                  ['citri-server', 'verifying', "0.2.1 sha=#{SHA[0, 12]}"],
+                  ['citri-server', 'installing', '0.2.1'], ['citri-server', 'ready', '0.2.1'],
+                  ['citri', 'fetching', nil],
+                  ['citri', 'verifying', "0.2.1 sha=#{SHA[0, 12]}"],
+                  ['citri', 'installing', '0.2.1'], ['citri', 'failed', 'install_failed']], steps
   end
 
   def test_failure_codes_emit_failed_with_code_and_no_ready
@@ -268,6 +271,47 @@ class UpdaterTest < Minitest::Test
     result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
                          install: ->(_path) { raise 'boom' }).update
     assert_equal({ gem: 'citri-server', code: 'install_failed' }, result[:failed])
+  end
+
+  def test_update_logs_outcome_per_gem
+    logger = StringIO.new
+    http, _ = fake_http('citri-server' => ok_meta)
+    result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
+                         install: ->(_path) { [true, ''] }, logger: logger).update
+    assert_equal({ ok: true, installed: [{ gem: 'citri-server', version: '0.2.1' }] }, result)
+    assert_match(/update gem=citri-server version=0\.2\.1 outcome=installed code=- duration_ms=\d+ tail=-/,
+                 logger.string)
+  end
+
+  def test_update_logs_failed_install_tail_bounded
+    logger = StringIO.new
+    http, _ = fake_http('citri-server' => ok_meta)
+    result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
+                         install: ->(_path) { [false, 'gem install stderr'] }, logger: logger).update
+    assert_equal({ gem: 'citri-server', code: 'install_failed', log: 'gem install stderr' },
+                 result[:failed])
+    assert_match(/update gem=citri-server version=0\.2\.1 outcome=failed code=install_failed duration_ms=\d+ tail=gem install stderr/,
+                 logger.string)
+  end
+
+  def test_update_raising_logger_never_breaks_contract
+    http, _ = fake_http('citri-server' => ok_meta)
+    exploding = Object.new
+    def exploding.puts(_msg)
+      raise 'logger exploded'
+    end
+    result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
+                         install: ->(_path) { [true, ''] }, logger: exploding).update
+    assert_equal({ ok: true, installed: [{ gem: 'citri-server', version: '0.2.1' }] }, result)
+  end
+
+  def test_install_log_tail_bounded_to_max
+    assert_equal 2048, Citri::Dashboard::Updater::INSTALL_LOG_TAIL_MAX
+    # Not-ok installs surface the tail; gem_install applies the bound.
+    http, _ = fake_http('citri-server' => ok_meta)
+    result = Updater.new(gems: %w[citri-server], config_dir: false, http_get: http,
+                         install: ->(_path) { [false, 'x' * 5000] }).update
+    assert_equal 5000, result[:failed][:log].bytesize
   end
 
   def test_on_step_raising_never_breaks_the_contract
