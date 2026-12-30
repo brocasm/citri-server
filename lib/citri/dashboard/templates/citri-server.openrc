@@ -11,7 +11,11 @@ command="%{ruby_bin}"
 command_args="%{bin_path} serve"
 user="%{user}"
 directory="%{dir}"
-command_background=false
+# supervise-daemon respawns the process (unlimited, 3 s) after an
+# update-triggered exit, parity with systemd Restart=always.
+supervisor=supervise-daemon
+respawn_delay=3
+respawn_max=0
 start_pre() {
     checkpath -d -m 0755 -o "%{user}" /run/citri-server
 }
