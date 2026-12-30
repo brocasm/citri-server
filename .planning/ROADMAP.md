@@ -255,3 +255,32 @@ Details: `.planning/debug/ora-prefill-stuck.md` (root cause, evidence, scope) ;
 `.planning/phases/10-recorder-resilient/` (CONTEXT, PLAN, RESEARCH, SECURITY,
 REVIEW, VERIFICATION). Mergée via PR #17 (`aa62ff9`, HEAD `31779bd`) ; gate :
 Ruby 491 runs / 2913 assertions / 0 failures, frontend 216/216.
+
+### Phase 11: Auto-update workflow — restart hardening + specific logs (Executing 2026-12-29)
+
+PO green light 2026-12-29 for all 4 points of
+`.planning/debug/autoupdate-workflow-eval.md` : keep self-TERM + init respawn
+(no third service/helper/broker), durable explicit update logs in the service
+log with `audit.jsonl` kept code-only, and OpenRC respawn support. Out of scope
+per `.planning/notes/AUTOU-UPDATE-BRAINSTORM.md` §4 : rollback/health-check,
+socket activation, third unit/systemd-run/broker, logger gem/file rotation,
+journal persistence disk, audit schema, HTTP contract change.
+
+- [ ] R-47: Restart path hardened — trap `ensure exit!(0)` (server.rb:644),
+  restart-request log before TERM (server.rb:736), boot listening line carries
+  `Citri::Dashboard::VERSION` (server.rb:776-780).
+- [ ] R-48: Explicit update logs — per-step logger mirror in
+  `note_update_step` (server.rb:341-352) with gem/step/detail, Updater step
+  details + per-gem outcome lines (updater.rb:54-159), install stderr tail
+  widened 200 → 2048; audit unchanged (code-only, no token/URL/path).
+- [ ] R-49: OpenRC — `supervisor=supervise-daemon`, `respawn_delay=3`,
+  `respawn_max=0` in `templates/citri-server.openrc` (parity with systemd
+  `Restart=always`).
+- [ ] R-50: Frontend — `controls.js` update toast surfaces server
+  `error`/`code` (`Update failed: …` / `Update failed (<code>)`), generic
+  fallback kept; CHANGELOG; TDD + full Ruby/frontend gates.
+
+Details: `.planning/phases/11-autoupdate-workflow/` (11-CONTEXT.md, 11-PLAN.md).
+Worktree `auto-update-workflow`, branch `fix/auto-update-workflow` (off dev);
+executor running serial mono-slot. Release/deploy (deliver `147c820` + this
+phase to `main`, version > `0.1.12`) = PO gate.

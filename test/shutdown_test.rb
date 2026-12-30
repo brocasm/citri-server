@@ -181,6 +181,79 @@ class ShutdownTest < Minitest::Test
     assert_serve_exits_on('TERM', sse: true)
   end
 
+  # Auto-update trap hardening (eval Q1): a second TERM racing the first can
+  # raise IOError in `stop` (@server&.close) before exit!(0) — the trap must
+  # still terminate the process with 0, and must attempt the graceful engine
+  # shutdown (on_shutdown) before exiting, best-effort.
+  # The daemon object is built in the parent, but the trap is installed and
+  # signalled inside the forked child so the test process traps stay untouched.
+  def test_trap_exits_zero_even_when_stop_raises
+    daemon = Citri::Dashboard::Server::Daemon.new(
+      socket_path: File.join(@dir, 'trap.sock'), token_path: File.join(@dir, 'token'),
+      audit_path: File.join(@dir, 'audit.jsonl'), runner: nil, logger: StringIO.new
+    )
+    daemon.define_singleton_method(:stop) { raise IOError, 'double close race' }
+
+    pid = trap_child(daemon)
+    status = wait_child(pid, 5)
+    assert_equal 0, status&.exitstatus,
+                 "trap must exit!(0) even when stop raises (status #{status.inspect})"
+  end
+
+  def test_trap_runs_graceful_shutdown_before_exit
+    marker = File.join(@dir, 'shutdown-marker')
+    daemon = Citri::Dashboard::Server::Daemon.new(
+      socket_path: File.join(@dir, 'trap2.sock'), token_path: File.join(@dir, 'token'),
+      audit_path: File.join(@dir, 'audit.jsonl'), runner: nil, logger: StringIO.new,
+      on_shutdown: -> { File.write(marker, 'shutdown') }
+    )
+
+    pid = trap_child(daemon)
+    status = wait_child(pid, 5)
+    assert_equal 0, status&.exitstatus
+    assert_equal 'shutdown', File.read(marker),
+                 'graceful shutdown must run before the trap exits'
+  end
+
+  def test_trap_survives_raising_graceful_shutdown
+    daemon = Citri::Dashboard::Server::Daemon.new(
+      socket_path: File.join(@dir, 'trap3.sock'), token_path: File.join(@dir, 'token'),
+      audit_path: File.join(@dir, 'audit.jsonl'), runner: nil, logger: StringIO.new,
+      on_shutdown: -> { raise 'engine shutdown exploded' }
+    )
+
+    pid = trap_child(daemon)
+    status = wait_child(pid, 5)
+    assert_equal 0, status&.exitstatus,
+                 "a raising graceful shutdown must not block the exit (status #{status.inspect})"
+  end
+
+  # Forks a child that installs the daemon's traps, TERM-signals itself and
+  # then blocks: if the trap never exits, the child hangs and wait_child kills
+  # it (status nil) — exactly the wedge systemd Restart=always cannot recover.
+  def trap_child(daemon)
+    fork do
+      daemon.send(:install_signal_traps)
+      Process.kill('TERM', Process.pid)
+      sleep 30 # only reached if the trap failed to terminate the process
+    end
+  end
+
+  # Waits up to `secs` for the child to exit; KILLs and returns nil on hang.
+  def wait_child(pid, secs)
+    Timeout.timeout(secs) { Process.wait2(pid)[1] }
+  rescue Timeout::Error
+    begin
+      Process.kill('KILL', pid)
+    rescue Errno::ESRCH
+    end
+    begin
+      Process.wait(pid)
+    rescue Errno::ECHILD
+      nil
+    end
+  end
+
   private
 
   # Spawns `Server.serve` with production wiring (serve_thread + WEBrick),

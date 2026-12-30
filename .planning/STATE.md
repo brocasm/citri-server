@@ -2,17 +2,17 @@
 gsd_state_version: "1.0"
 milestone: v1.0
 milestone_name: Live dashboard
-current_phase: 1
-current_phase_name: Metrics & Dashboard
-status: completed
-stopped_at: Phase 1 completed
-last_updated: "2026-12-23T10:20:00.000Z"
-last_activity: 2026-12-23
-last_activity_desc: GSD state bootstrapped for quick tasks
+current_phase: 11
+current_phase_name: Auto-update workflow
+status: executing
+stopped_at: Executing 11-PLAN.md on fix/auto-update-workflow (executor running)
+last_updated: "2026-12-29T12:00:00.000Z"
+last_activity: 2026-12-29
+last_activity_desc: Phase 11 planning artifacts created; executor running
 progress:
-  total_phases: 1
-  completed_phases: 1
-  total_plans: 0
+  total_phases: 11
+  completed_phases: 6
+  total_plans: 1
   completed_plans: 0
 ---
 
@@ -58,3 +58,16 @@ progress:
 - Waves 1-3 merged on dev (ce6734a): build untracked + README release docs (854dd9a), Gitea Actions ci.yml + release.yml (45b8fd9), GitHub Actions release.yml + local sim (ce6734a).
 - Suite green on dev with rebuilt build (193 runs / 1515 assertions). Frontend 79 tests. YAML parses verified. Local release sim passed (gem contains build/index.html, guard fails correctly without build).
 - PO checkpoints remaining: P3 real tag run on main (first merge), P4 real PR gate run, P5 main branch protection. Secrets in place: CI_GITEA_TOKEN (=RELEASE_TOKEN) + GH_MIRROR_TOKEN on Gitea repo.
+
+## Phase 11 — Auto-update workflow (Executing 2026-12-29)
+- Formal retrospective phase artifacts created on `fix/auto-update-workflow`
+  (worktree `auto-update-workflow`): `.planning/phases/11-autoupdate-workflow/11-CONTEXT.md`
+  and `11-PLAN.md`.
+- PO green light 2026-12-29 for all 4 eval decisions incl. OpenRC respawn; no
+  third service; explicit step+target logs; `audit.jsonl` code-only;
+  rollback/socket-activation/broker out of scope per brainstorm.
+- Executor running serial mono-slot: trap hardening, restart-requested + VERSION
+  boot logs, per-step/outcome update logs with widened stderr, OpenRC respawn,
+  frontend error codes, CHANGELOG, TDD tests.
+- Planner made no production code changes; no push/PR/merge. Release/deploy
+  remains PO gate.

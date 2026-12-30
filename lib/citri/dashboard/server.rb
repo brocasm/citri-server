@@ -67,7 +67,7 @@ module Citri
         # before any action — never against a static map.
         def initialize(socket_path:, token_path:, audit_path:, runner: nil,
                      logger: $stderr, guard: ACTION_TIMEOUT, updater: nil, on_restart: nil,
-                     backends: [])
+                     on_shutdown: nil, backends: [])
           @socket_path = socket_path
           @token_path = token_path
           @audit_path = audit_path
@@ -76,6 +76,7 @@ module Citri
           @guard = guard
           @updater = updater
           @on_restart = on_restart
+          @on_shutdown = on_shutdown
           @backends = Array(backends).map(&:to_s)
           @restart_pending = false
           @restart_mutex = Mutex.new
@@ -293,7 +294,7 @@ module Citri
           result = begin
             ActionGuard.call(UPDATE_TIMEOUT, nil) do
               on_step = ->(gem, step, detail) { note_update_step(gem, step, detail) }
-              (@updater || Updater.new).update(on_step: on_step)
+              (@updater || Updater.new(logger: @logger)).update(on_step: on_step)
             end
           rescue ActionGuard::TimedOut
             raise TimeoutError
@@ -301,6 +302,8 @@ module Citri
           duration = monotonic_ms - started
           if result.is_a?(Hash) && result[:ok]
             close_update_state(ok: true)
+            inst = Array(result[:installed]).map { |e| "#{e[:gem]}@#{e[:version]}" }.join(',')
+            logger_puts("update ok duration_ms=#{duration} installed=#{inst}")
             @restart_mutex.synchronize { @restart_pending = true }
             audit(req, 'ok', token_ok: true, duration_ms: duration)
             return { 'ok' => true, 'action' => 'update', 'restart' => true,
@@ -311,6 +314,7 @@ module Citri
           gem = failed.is_a?(Hash) ? failed[:gem] : nil
           code = failed.is_a?(Hash) ? failed[:code] : 'update_failed'
           log = failed.is_a?(Hash) ? failed[:log] : nil
+          logger_puts("update failed gem=#{gem} code=#{code} duration_ms=#{duration}")
           close_update_state(ok: false, code: code, log: log)
           error = "#{gem}: #{code}"
           audit(req, 'update_failed', token_ok: true, duration_ms: duration, error: trunc(error))
@@ -346,6 +350,8 @@ module Citri
             old = @update_state[:journal].is_a?(Array) ? @update_state[:journal] : []
             @update_state[:journal] = (old + [item]).last(UPDATE_JOURNAL_MAX)
           end
+          # Durable service log mirror (journald): gem + step + detail.
+          logger_puts("update gem=#{gem || '-'} step=#{step} detail=#{detail.is_a?(String) ? detail : '-'}")
           nil
         rescue StandardError
           nil
@@ -411,6 +417,7 @@ module Citri
           return false unless fire
           return false unless @on_restart
 
+          logger_puts('update restart requested')
           @on_restart.call
           true
         rescue StandardError => e
@@ -636,12 +643,34 @@ module Citri
 
         # --- signals / cleanup ---
 
+        def logger_puts(message)
+          @logger&.puts(message)
+        rescue StandardError
+          nil
+        end
+
         def install_signal_traps
           %w[INT TERM].each do |sig|
             # Close the daemon socket and terminate immediately: re-signalling
             # DEFAULT raises in WEBrick's main thread, whose shutdown joins every
             # SSE request thread (a stuck subscriber would block the exit).
-            Signal.trap(sig) { Thread.new { stop; exit!(0) } }
+            # Attempt graceful engine shutdown best-effort first; a raising
+            # shutdown must never block exit!(0). shortcut: graceful engine
+            # shutdown not awaited; systemd cgroup cleanup handles engines.
+            Signal.trap(sig) do
+              Thread.new do
+                begin
+                  begin
+                    @on_shutdown&.call
+                  rescue StandardError
+                    nil
+                  end
+                  stop
+                ensure
+                  exit!(0)
+                end
+              end
+            end
           end
         end
 
@@ -695,6 +724,16 @@ module Citri
         end
       end
 
+      # Restart after an update: log before TERM so journald shows the
+      # trigger; testable without killing the test process.
+      def self.restart_after_update(stderr:, delay: 1)
+        Thread.new do
+          sleep delay
+          stderr.puts("control restart requested: TERM self pid=#{Process.pid}")
+          Process.kill('TERM', Process.pid)
+        end
+      end
+
       # Serve paths come from the conf file (D-01), never the environment.
       def self.serve_paths(conf_path = nil)
         conf = Config.load(conf_path)
@@ -733,11 +772,17 @@ module Citri
           # the monolith exits (TERM) and systemd Restart=always restarts it with
           # the newly installed gems. Only blocking production mode wires this;
           # --port 0 / ephemeral / test serve never self-kills.
-          on_restart = async ? nil : -> { Thread.new { sleep 1; Process.kill('TERM', Process.pid) } }
-          daemon = daemon_factory&.call(paths, runner, stderr) ||
+          on_restart = async ? nil : -> { restart_after_update(stderr: stderr) }
+          # Graceful engine shutdown on INT/TERM: install_signal_traps calls the
+          # hook best-effort (rescue StandardError) before exit!(0). Same rule as
+          # on_restart — blocking production mode only. runner.supervisor is the
+          # raw supervisor (SupervisorRunner attr_reader); the trap tolerates a
+          # raising shutdown! (shutdown_test).
+          on_shutdown = async ? nil : -> { runner.supervisor.shutdown! }
+          daemon = daemon_factory&.call(paths, runner, stderr, on_shutdown: on_shutdown) ||
                    Daemon.new(socket_path: paths[:socket_path], token_path: paths[:token_path],
                               audit_path: paths[:audit_path], runner: runner, logger: stderr,
-                              on_restart: on_restart,
+                              on_restart: on_restart, on_shutdown: on_shutdown,
                               backends: discovered_backend_names(conf))
           daemon_thread = Thread.new { daemon.serve_thread }
           wait_for_socket(paths[:socket_path], daemon_thread)
@@ -773,11 +818,11 @@ module Citri
             # No daemon teardown here: the process keeps running (daemon,
             # server and autoup threads stay alive).
             webrick = start_server(server, port, bind_addr)
-            stdout.puts("citri-server: listening on http://#{bind_addr}:#{webrick.config[:Port]}")
+            stdout.puts("citri-server: listening on http://#{bind_addr}:#{webrick.config[:Port]} (citri-server #{VERSION})")
             return 0
           end
           bind_server(server, port, bind_addr) do |webrick, http_port|
-            stdout.puts("citri-server: listening on http://#{bind_addr}:#{http_port}")
+            stdout.puts("citri-server: listening on http://#{bind_addr}:#{http_port} (citri-server #{VERSION})")
             autoup_thread&.join(0.01)
             webrick.start
           end

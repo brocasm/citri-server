@@ -188,11 +188,25 @@ export function createControlsCore(options = {}) {
           body: JSON.stringify({ action: 'update', confirm: true })
         })
       )
-      .then((response) => {
-        if (response && response.ok) holding = true; // busy held until the status update block is terminal
-        updateMessage = response && response.ok
-          ? 'Update installed — service restarting'
-          : 'Update failed — see the service log';
+      .then(async (response) => {
+        if (response && response.ok) {
+          holding = true; // busy held until the status update block is terminal
+          updateMessage = 'Update installed — service restarting';
+        } else {
+          updateMessage = 'Update failed — see the service log';
+          // Surface the server failure code/error when the body is JSON.
+          try {
+            if (response && typeof response.json === 'function') {
+              const body = await response.json();
+              if (body && typeof body === 'object') {
+                const code = typeof body.code === 'string' ? body.code : null;
+                const error = typeof body.error === 'string' ? body.error.trim().replace(/^\s*update failed:\s*/i, '') : '';
+                if (error) updateMessage = `Update failed: ${error}`;
+                else if (code) updateMessage = `Update failed (${code})`;
+              }
+            }
+          } catch { /* absent/invalid body: keep the generic message */ }
+        }
         emit();
       })
       .catch(() => {
