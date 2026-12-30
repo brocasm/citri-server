@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the Controls select lists the discovered backends.
 
 ### Fixed
+- WIP card no longer jumps to the last received request: the Recorder keeps a
+  bounded FIFO pool (cap 64) of in-flight requests instead of one `@active`
+  slot, so `live` stays on the request that emitted the latest `:progress`
+  (the slot holder) with a FIFO fallback before the first `:progress`, and a
+  queued `:start` no longer hides or freezes the processing request. `close`
+  flushes every queued request as `engine_lost`.
 - Auto-update restart hardening: the INT/TERM trap now calls `exit!(0)` in an
   `ensure` (even when `stop` raises, after a best-effort engine shutdown), so
   systemd `Restart=always` / OpenRC `supervise-daemon` reliably reloads the new
