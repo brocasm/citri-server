@@ -1287,6 +1287,12 @@ class ServerServeMonolithTest < Minitest::Test
       { ok: true, code: nil }
     end
 
+    # Serve wiring contract: the graceful engine shutdown (supervisor.rb
+    # shutdown!) is reached through serve's on_shutdown hook.
+    def shutdown!
+      @calls << ['shutdown!', nil]
+    end
+
     # Autoup contract (W3-T3): starts known backends in order; unknown names
     # warn and are skipped, never recorded as a call. `names` is a list.
     def autoup!(names, logger: $stderr)
@@ -1341,11 +1347,11 @@ class ServerServeMonolithTest < Minitest::Test
     FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
   end
 
-  def serve(opts = {})
+  def serve(opts = {}, port = '0')
     out = StringIO.new
     err = StringIO.new
     code = Citri::Dashboard::Server.cli(
-      ['serve', '--conf', @conf, '--port', '0'], stdout: out, stderr: err, **opts
+      ['serve', '--conf', @conf, '--port', port], stdout: out, stderr: err, **opts
     )
     [code, out, err]
   end
@@ -1595,6 +1601,70 @@ class ServerServeMonolithTest < Minitest::Test
     res = Net::HTTP.start(uri.host, uri.port) { |http| http.get(uri.request_uri,
       'Authorization' => "Bearer tok-aaaa-1234") }
     assert_equal '200', res.code, '0.0.0.0 bind must still serve loopback clients'
+  end
+
+  # Review 11-REVIEW should-fix: production serve never passed `on_shutdown:`
+  # to Daemon.new, so the INT/TERM trap's best-effort graceful engine shutdown
+  # (trap chain, shutdown_test) never ran in production — the CHANGELOG and
+  # trap comments promised it. Blocking mode must wire the hook; ephemeral
+  # (--port 0) mode must not (same rule as on_restart).
+  def test_serve_blocking_mode_wires_on_shutdown_to_supervisor_shutdown
+    captured = nil
+    daemon_factory = lambda do |paths, runner, stderr, on_shutdown: nil|
+      daemon = Citri::Dashboard::Server::Daemon.new(
+        socket_path: paths[:socket_path], token_path: paths[:token_path],
+        audit_path: paths[:audit_path], runner: runner, logger: stderr,
+        on_shutdown: on_shutdown
+      )
+      captured = daemon
+      daemon
+    end
+    code, _out, err = serve_blocking_without_webrick(
+      { supervisor: @supervisor, daemon_factory: daemon_factory }
+    )
+    assert_equal 0, code, "blocking serve must exit cleanly: #{err.string}"
+
+    hook = captured&.instance_variable_get(:@on_shutdown)
+    refute_nil hook, 'blocking serve must wire on_shutdown into the Daemon'
+    hook.call
+    assert_includes @supervisor.calls, ['shutdown!', nil],
+                    'on_shutdown must terminate engines via supervisor shutdown!'
+  end
+
+  def test_serve_ephemeral_mode_does_not_wire_on_shutdown
+    captured = nil
+    daemon_factory = lambda do |paths, runner, stderr, on_shutdown: nil|
+      daemon = Citri::Dashboard::Server::Daemon.new(
+        socket_path: paths[:socket_path], token_path: paths[:token_path],
+        audit_path: paths[:audit_path], runner: runner, logger: stderr,
+        on_shutdown: on_shutdown
+      )
+      captured = daemon
+      daemon
+    end
+    code, _out, err = serve({ supervisor: @supervisor, daemon_factory: daemon_factory })
+    assert_equal 0, code, "ephemeral serve must exit cleanly: #{err.string}"
+
+    hook = captured&.instance_variable_get(:@on_shutdown)
+    assert_nil hook, '--port 0 (async) serve must not wire on_shutdown'
+  end
+
+  # Blocking-mode serve with WEBrick stubbed out (pattern:
+  # test_bind_server_passes_address_to_webrick): no real port bound, serve
+  # returns as soon as the block yields.
+  def serve_blocking_without_webrick(opts)
+    fake = Object.new
+    fake.define_singleton_method(:start) { nil }
+    handler = Rackup::Handler::WEBrick
+    original = handler.method(:run)
+    handler.define_singleton_method(:run) do |_app, _opts, &blk|
+      blk&.call(fake, 1)
+    end
+    begin
+      serve(opts, '1')
+    ensure
+      handler.define_singleton_method(:run, original)
+    end
   end
 end
 

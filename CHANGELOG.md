@@ -53,7 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Auto-update restart hardening: the INT/TERM trap now calls `exit!(0)` in an
   `ensure` (even when `stop` raises, after a best-effort engine shutdown), so
   systemd `Restart=always` / OpenRC `supervise-daemon` reliably reloads the new
-  gem. OpenRC templates now supervise the process (`supervisor=supervise-daemon`,
+  gem. The production `serve` path now wires the trap's graceful engine
+  shutdown (`on_shutdown` → supervisor `shutdown!`, blocking mode only), which
+  was previously never passed and never ran. OpenRC templates now supervise the
+  process (`supervisor=supervise-daemon`,
   `respawn_delay=3`, `respawn_max=0`) instead of `command_background=false`,
   and the boot log gains `(citri-server <VERSION>)` plus a restart-requested
   line (`control restart requested: TERM self pid=...`) before TERM.

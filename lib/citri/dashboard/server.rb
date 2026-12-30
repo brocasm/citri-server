@@ -773,10 +773,16 @@ module Citri
           # the newly installed gems. Only blocking production mode wires this;
           # --port 0 / ephemeral / test serve never self-kills.
           on_restart = async ? nil : -> { restart_after_update(stderr: stderr) }
-          daemon = daemon_factory&.call(paths, runner, stderr) ||
+          # Graceful engine shutdown on INT/TERM: install_signal_traps calls the
+          # hook best-effort (rescue StandardError) before exit!(0). Same rule as
+          # on_restart — blocking production mode only. runner.supervisor is the
+          # raw supervisor (SupervisorRunner attr_reader); the trap tolerates a
+          # raising shutdown! (shutdown_test).
+          on_shutdown = async ? nil : -> { runner.supervisor.shutdown! }
+          daemon = daemon_factory&.call(paths, runner, stderr, on_shutdown: on_shutdown) ||
                    Daemon.new(socket_path: paths[:socket_path], token_path: paths[:token_path],
                               audit_path: paths[:audit_path], runner: runner, logger: stderr,
-                              on_restart: on_restart,
+                              on_restart: on_restart, on_shutdown: on_shutdown,
                               backends: discovered_backend_names(conf))
           daemon_thread = Thread.new { daemon.serve_thread }
           wait_for_socket(paths[:socket_path], daemon_thread)
