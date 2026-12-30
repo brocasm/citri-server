@@ -44,7 +44,15 @@ jobs:
           if [ "$resume" = 0 ]; then
             cur=$(cur_version)
             [ -n "$cur" ] || { echo "VERSION not found in version.rb"; exit 1; }
-            IFS=. read -r maj min pat <<<"$cur"
+            # dev keeps version.rb frozen; deliveries from dev can clobber the
+            # release bump, so derive the next version from the max of
+            # version.rb and the highest existing vX.Y.Z tag, not cur alone.
+            latest_tag=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1 || true)
+            base=$cur
+            if [ -n "${latest_tag:-}" ]; then
+              base=$(printf '%s\n%s\n' "$cur" "${latest_tag#v}" | sort -V | tail -1)
+            fi
+            IFS=. read -r maj min pat <<<"$base"
             tag="v$maj.$min.$((pat + 1))"
             if git ls-remote --tags origin "refs/tags/$tag" | grep -q .; then
               echo "tag $tag already exists — refusing to re-release"; exit 1
@@ -75,7 +83,7 @@ jobs:
           rm -f release-notes.tar release-commits.txt
 
           if [ "$resume" = 0 ]; then
-            sed -i "s/VERSION = '$cur'/VERSION = '${tag#v}'/" lib/citri/dashboard/version.rb
+            sed -i -E "s/VERSION = '[0-9]+\.[0-9]+\.[0-9]+'/VERSION = '${tag#v}'/" lib/citri/dashboard/version.rb
             git add lib/citri/dashboard/version.rb CHANGELOG.md
             git commit -m "chore(release): $tag [skip ci]"
             git tag -a "$tag" -m "release $tag"
