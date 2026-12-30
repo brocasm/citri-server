@@ -80,7 +80,9 @@ module Citri
                     prompt_ms: 0.0, decode_ms: 0.0, drafts_offered: 0, drafts_accepted: 0 }
         # Bounded FIFO pool of in-flight requests (arrival order). @live_id is
         # the id of the request that LAST emitted :progress (the one holding the
-        # engine slot); live falls back to @queue.first before any :progress.
+        # engine slot).
+        # shortcut: FIFO fallback approximates the slot holder until the first
+        # :progress; upgrade when upstream exposes slot acquisition (citri >= 0.2.0).
         @queue = []
         @live_id = nil
         @evict_warned = false
@@ -227,12 +229,14 @@ module Citri
         # request; never fabricate an engine_lost/usage entry for it (no :finish
         # was observed). Warn once so a chronically full pool does not spam.
         if @queue.size >= IN_FLIGHT_LIMIT
-          evict = @queue.find { |e| e[:id] != @live_id }
+          # Fallback keeps the bound when every entry carries the same id as
+          # @live_id (find returns nil then).
+          evict = @queue.find { |e| e[:id] != @live_id } || @queue.first
           if evict
             @queue.delete(evict)
             unless @evict_warned
               @evict_warned = true
-              warn "citri-server: in-flight pool full (#{IN_FLIGHT_LIMIT}); dropping queued request #{evict[:id]} without :finish"
+              warn "citri-server: in-flight pool full (#{IN_FLIGHT_LIMIT}); dropping queued request #{evict[:id]} (a late :finish for it will be ignored)"
             end
           end
         end

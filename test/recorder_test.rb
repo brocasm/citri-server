@@ -424,6 +424,30 @@ class RecorderTest < Minitest::Test
     assert_equal 'idle', snap[:live][:state]
   end
 
+  def test_in_flight_pool_stays_bounded_on_same_id_starts
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+
+    quiet do
+      # live_id set + every pool entry carrying the same id: the non-live
+      # eviction finds no candidate (all ids == @live_id), so the bound must
+      # still hold via the @queue.first fallback.
+      engine.emit(:start, { id: 'cmpl-dup', prompt_tokens: 10, limit: 8 })
+      engine.emit(:progress, { id: 'cmpl-dup', processed: 1, total: 10 })
+      (Recorder::IN_FLIGHT_LIMIT + 39).times do |i|
+        engine.emit(:start, { id: 'cmpl-dup', prompt_tokens: 10 + i, limit: 8 })
+      end
+
+      # Bounded pool => the live entry is still the progressing one.
+      assert_equal 'cmpl-dup', rec.snapshot[:live][:id]
+      rec.close
+      snap = rec.snapshot
+      # Bounded pool => close flushes exactly IN_FLIGHT_LIMIT engine_lost entries.
+      assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:requests_kept]
+      assert_equal({ 'engine_lost' => Recorder::IN_FLIGHT_LIMIT }, snap[:finish_counts])
+    end
+  end
+
   def test_close_flushes_all_in_flight_requests
     engine = FakeEngine.new
     rec = Recorder.new(engine)
