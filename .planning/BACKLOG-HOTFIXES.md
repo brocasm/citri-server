@@ -115,7 +115,7 @@ Règle PO (2026-12-24) : **un seul enfant coding-local à la fois** ; toute dema
 - **Statut (2026-12-28)** : LIVRÉ. (2) + (4) mergés dans `dev` (merge `48d9f5e`), puis livrés sur `main` via PR Gitea #21 (merge `64de9e9`, CI run 1707 verte). (3) livré en citri-core `1b5562f` + PR upstream kazuho/citri#16 ouverte. Branche `delivery/pr-hf25` supprimée.
 
 ### HF26 — 6 failures préexistantes sur dev : 4 SseTest + 2 ServerInstallerTest
-- **Constat** (2026-12-30, gate du hotfix WIP queue) : la suite Ruby sur `dev` intacte échoue sur 6 tests — 4 `SseTest` (keepalive/body-exit, timing) + 2 `ServerInstallerTest` (regex chemins systemd/OpenRC). Baseline mesurée : 516 runs / 2972 assertions / 6 failures. Non causés par le hotfix WIP (identiques avant/après).
+- **Constat** (2026-12-30, gate du hotfix WIP queue) : la suite Ruby sur `dev` intacte échoue sur 6 tests — 4 `SseTest` (keepalive/body-exit, timing) + 2 `ServerInstallerTest` (regex chemins systemd/OpenRC). Baseline mesurée : 516 runs / 2972 assertions / 6 failures. Non causés par le hotfix WIP (identiques avant/après). **Statut (2026-12-30)** : toujours ouvertes — les 6 failures persistent sur `main` après la livraison PR #25 (gate CI vert = les 6 sont considérées préexistantes/acceptées par la CI ; à trier quand même).
 - **À investiguer** : SseTest — le keepalive 15 s et la sortie du body en test sont-ils instables (timing) ou un vrai régression du publisher ? ServerInstallerTest — les regex de chemins systemd/OpenRC ne matchent plus la layout actuelle ?
 - **Attendu** : diagnostic (gsd-debug) puis fix ou exclusion documentée ; à dispatcher en série (mono-slot).
 
