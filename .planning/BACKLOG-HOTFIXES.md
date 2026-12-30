@@ -100,6 +100,25 @@ Règle PO (2026-12-24) : **un seul enfant coding-local à la fois** ; toute dema
   - Alternative gem: `logger-rotate` — non, stdlib `Logger` avec `shift_age`/`shift_size` suffit (rung 3-4 : `Logger.new(path, 5, 10*1024**2)`).
 - **Attendu** : rotation native dans `production_supervisor#log_io` (rung stdlib, zéro dépendance) + test (fakes : fichier ouvert, renommé, purgé). À dispatcher en série après HF22.
 
+### HF24 — Tab controls: CTA switch par backend manquant + backends découverts dynamiquement (2 au lieu de 3)
+- **Demande PO** (2026-12-28, après la maj): (1) le bouton CTA de switch dans les tab controls qui remplace la selectbox a disparu — on avait défini un CTA par backend; (2) depuis la maj, le switch n'affiche que 2 backends au lieu des 3 découverts dynamiquement.
+- **Symptôme observé**: page controls/tab controls, selectbox de switch sans CTA par backend, liste de backends tronquée (2/3).
+- **À investiguer**: la découverte dynamique des backends (config/supervisor) ne remonte plus le 3e backend (filtre ready? détection cassée par la maj ?) ; le CTA par backend défini précédemment a été remplacé/perdu dans le composant tab controls.
+- **Attendu**: investigation (quelle maj a touché le composant + la découverte), puis restauration du CTA par backend et des 3 backends découverts. Tâche backlog, à dispatcher en série après HF23.
+
+### HF25 — Restants phantom-requests : engine_lost Recorder + log rejets 400 + corrélation relay_metrics/completions
+- **Demande PO** (2026-12-28): traiter les 3 points restants du debug `phantom-requests-count-mismatch` (rapport `.planning/debug/phantom-requests-count-mismatch.md`, `Recommended fix scope` #2-4), puis ship.
+- **(2) Persistance/centralisation du Recorder** : ne plus effacer silencieusement l'état en cours ; émettre une entrée `finish: 'engine_lost'` visible au redémarrage (reprise session `ora-prefill-stuck` #1). Côté dashboard (`lib/citri/dashboard/recorder.rb`, middleware/publisher, server.rb) ; pas de persistance disque (état en mémoire du Recorder enfant, mort avec le processus).
+- **(3) Log des rejets** : logger les 400 `ArgumentError` (prompt trop long / validation) dans `citri-core` `lib/citri/open_ai.rb:174-177` (aujourd'hui invisible des deux côtés ; `raise ArgumentError` `:226-227` se lève AVANT `generate`/`SLOT`).
+- **(4) Corrélation requêtes/backend** : signaler explicitement quand le moteur qui sert `/metrics` (`relay_metrics`, router.rb:595) n'est pas celui qui sert `/v1/chat/completions` (`completions`, router.rb:376). Côté dashboard `lib/citri/router.rb`.
+- **Point (1) `queued` par backend** : déjà partiellement en place (HF17, carte Queued, issue upstream `queued` sur `/slots` rédigée `.planning/upstream-queue-issue.md`, non publiée — gate PO). Ne pas dupliquer.
+- **Statut (2026-12-28)** : LIVRÉ. (2) + (4) mergés dans `dev` (merge `48d9f5e`), puis livrés sur `main` via PR Gitea #21 (merge `64de9e9`, CI run 1707 verte). (3) livré en citri-core `1b5562f` + PR upstream kazuho/citri#16 ouverte. Branche `delivery/pr-hf25` supprimée.
+
+### HF26 — 6 failures préexistantes sur dev : 4 SseTest + 2 ServerInstallerTest
+- **Constat** (2026-12-30, gate du hotfix WIP queue) : la suite Ruby sur `dev` intacte échoue sur 6 tests — 4 `SseTest` (keepalive/body-exit, timing) + 2 `ServerInstallerTest` (regex chemins systemd/OpenRC). Baseline mesurée : 516 runs / 2972 assertions / 6 failures. Non causés par le hotfix WIP (identiques avant/après).
+- **À investiguer** : SseTest — le keepalive 15 s et la sortie du body en test sont-ils instables (timing) ou un vrai régression du publisher ? ServerInstallerTest — les regex de chemins systemd/OpenRC ne matchent plus la layout actuelle ?
+- **Attendu** : diagnostic (gsd-debug) puis fix ou exclusion documentée ; à dispatcher en série (mono-slot).
+
 ## Arbitrages PO 2026-12-24 (voir 06-PLAN.md pour le détail)
 
 - HF14: implémenter auto-switch (~20 lignes) — pas de toggle fantôme.
