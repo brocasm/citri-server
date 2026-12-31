@@ -321,7 +321,7 @@ Badge `loop_guarded` visible dans Requests + carte WIP.
 - [ ] R-51: UI cleanup — supprimer cartes `Queued`, `tok/s (live)`, `Model` de LiveView ; model dans header `+page.svelte`.
 - [ ] R-52: WIP drops — 1 goutte colorée (en cours), autres grises (en attente) dans LiveView.
 - [ ] R-53: Cold cache — compteur dans `Cumulative tokens` ; flocon ❄ + row styling si `cached=0` dans RequestsView ; effet glacé sur carte WIP.
-- [ ] R-54: Page `/settings` — route SvelteKit, toggle loop guard + seuil configurable (défaut 15, similarité 90%), persistance via `prefs.js`.
+- [ ] R-54: Page `/monitor/settings` — route SvelteKit, toggle loop guard + seuil configurable (défaut 15, similarité 90%), persistance via `server.conf` via `GET/PUT /control/settings`.
 - [ ] R-55: Loop guard egress — détection tokens/tool calls répétés dans la sortie (port de `serve/loop_guard.py` de maya).
 - [ ] R-56: Loop guard ingress — détection requêtes entrantes similaires (≥90%, seuil configurable), append message + tag `loop_guarded`.
 - [ ] R-57: Badge `loop_guarded` dans RequestsView + LiveView (carte WIP).
