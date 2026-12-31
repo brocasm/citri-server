@@ -454,7 +454,9 @@ export function mapRequestRow(request) {
     decodeTokS: fmt(request.decode_tok_s, 1),
     wall: fmt(request.duration_s, 2),
     errorClass: errorClass || EM_DASH,
-    errorText: errorClass ? `(request failed with ${errorClass})` : null
+    errorText: errorClass ? `(request failed with ${errorClass})` : null,
+    cold: isColdRow(request),
+    loopGuarded: request.loop_guarded === true
   };
 }
 
