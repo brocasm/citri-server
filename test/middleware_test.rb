@@ -216,6 +216,13 @@ class MiddlewareTest < Minitest::Test
     empty_body(body)
 
     assert_equal 404, @middleware.call(env_for('/monitor/nope.js'))[0]
+    assert_equal 404, @middleware.call(env_for('/monitor/nope'))[0]
+
+    File.write(File.join(@build_root, 'settings.html'), '<!doctype html><title>Settings</title>')
+    status, headers, body = @middleware.call(env_for('/monitor/settings'))
+    assert_equal 200, status
+    assert_equal 'text/html; charset=utf-8', headers['content-type']
+    assert_includes read_body(body), '<title>Settings</title>'
 
     status, headers, _body = @middleware.call(env_for('/monitor', method: 'POST'))
     assert_equal 405, status

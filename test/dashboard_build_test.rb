@@ -38,7 +38,9 @@ class DashboardBuildTest < Minitest::Test
     refs.each do |ref|
       rel = ref.delete_prefix('/monitor')
       rel = '/index.html' if rel.empty?
-      assert File.file?(File.join(BUILD_ROOT, rel)), "#{ref} must resolve under build root"
+      resolved = [File.join(BUILD_ROOT, rel), File.join(BUILD_ROOT, "#{rel}.html"),
+                  File.join(BUILD_ROOT, rel, 'index.html')].any? { |candidate| File.file?(candidate) }
+      assert resolved, "#{ref} must resolve under build root"
     end
     # and every referenced immutable asset directory really exists
     assert Dir.glob(File.join(BUILD_ROOT, '_app/immutable/**/*')).any?

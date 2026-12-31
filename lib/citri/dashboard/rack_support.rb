@@ -93,6 +93,14 @@ module Citri
           # Defense in depth over Rack::Files' own validation: never resolve
           # dot segments or dotfiles below the build root.
           return not_found if segments.any? { |segment| segment == '.' || segment == '..' || segment.start_with?('.') }
+          begin
+            if File.extname(decoded).empty? && File.file?(File.join(@build_root, "#{decoded}.html"))
+              decoded = "#{decoded}.html"
+              target = "#{target}.html"
+            end
+          rescue ArgumentError # decoded null bytes (audit F8)
+            return not_found
+          end
           return not_found unless contained_in_build_root?(decoded)
           status, headers, body = @files.call(env.merge('PATH_INFO' => target))
           return [status, headers, body] unless [200, 304].include?(status)
