@@ -3,8 +3,8 @@
   import Citron from './Citron.svelte';
   import Counter from './Counter.svelte';
   import {
-    EM_DASH, agg, contextInfo, decodeInfo, draftsView, elapsedAnchor,
-    engineStatus, finishCounts, fmt, fmtInt, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
+    EM_DASH, agg, coldCount, contextInfo, decodeInfo, draftsView, elapsedAnchor,
+    engineStatus, finishCounts, fmt, fmtInt, isColdRow, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
     ramInfo, timeLabel, totalsView, tweenDuration
   } from '#lib/derive.js';
 
@@ -33,6 +33,8 @@
   const newest = $derived(snapshot && snapshot.requests && snapshot.requests[0] ? snapshot.requests[0] : null);
   const fc = $derived(finishCounts(snapshot ? snapshot.finish_counts : null, snapshot ? snapshot.lost : null));
   const tv = $derived(totalsView(totals));
+  const cold = $derived(coldCount(snapshot ? snapshot.requests : null));
+  const activeCold = $derived(!!(live && live.busy && live.state === 'prefill' && isColdRow(live)));
   const pre = $derived(prefillInfo(live));
   const dec = $derived(decodeInfo(live));
   const timing = $derived(prefillTiming(live));
@@ -146,7 +148,7 @@
 {/if}
 
 <section class="grid pair">
-  <div class="card">
+  <div class={activeCold ? 'card wip-frost' : 'card'}>
     <div class="wip-head">
       <h2>Work in progress</h2>
       {#if queuedExtra > 0}
@@ -222,6 +224,7 @@
       <div><span class="label">Decoded</span><span class="value num">{tv.decoded}</span></div>
       <div><span class="label">Cache usage</span><span class="value num">{tv.cacheUsage}</span></div>
     </div>
+    <p class="side-line num">{cold.total === 0 ? EM_DASH : `Cold: ${cold.cold} of ${cold.total} kept`}</p>
     <p class="side-line num">Drafts: {draftsView(totals)}</p>
     <p class="side-line num">Recent activity: stop {fc.stop} · error {fc.error} · disconnect {fc.disconnect} · rejected {fc.rejected} · engine lost {fc.engine_lost}</p>
   </div>

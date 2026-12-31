@@ -51,6 +51,7 @@ class RecorderTest < Minitest::Test
     assert_equal 0.0, live[:tok_s]
     assert_equal 'prefill', live[:phase]
     assert_nil live[:park]
+    assert_nil live[:cached_tokens]
     assert_equal 0.0, live[:elapsed_s]
 
     mono.advance(1.5)
@@ -67,6 +68,7 @@ class RecorderTest < Minitest::Test
 
     engine.emit(:progress, { id: ID_A, processed: 300, total: 1200 })
     live = rec.snapshot[:live]
+    assert_equal 300, live[:cached_tokens]
     assert_equal 300, live[:prompt_processed]
     assert_equal 1200, live[:prompt_total]
     assert_equal 1200, live[:prompt_tokens]
@@ -75,6 +77,7 @@ class RecorderTest < Minitest::Test
     mono.advance(0.5)
     engine.emit(:progress, { id: ID_A, processed: 1000, total: 1200 })
     live = rec.snapshot[:live]
+    assert_equal 300, live[:cached_tokens]
     assert_equal 1000, live[:prompt_processed]
     # Fresh rate excludes the cached baseline: (1000 - 300) / 0.5.
     assert_in_delta 1400.0, live[:tok_s], 0.01
@@ -83,6 +86,16 @@ class RecorderTest < Minitest::Test
     live = rec.snapshot[:live]
     assert_equal 1200, live[:prompt_processed]
     assert_equal 1200, live[:prompt_total]
+  end
+
+  def test_live_cached_tokens_is_nil_then_prefill_base
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 1200, limit: 512 })
+    assert_nil rec.snapshot[:live][:cached_tokens]
+
+    engine.emit(:progress, { id: ID_A, processed: 0, total: 1200 })
+    assert_equal 0, rec.snapshot[:live][:cached_tokens]
   end
 
   def test_decode_progress_maps_field_to_phase_and_counts_pieces

@@ -13,7 +13,7 @@ ENTRY_KEYS = %i[id time duration_s finish prompt_tokens cached_tokens output_tok
                 drafts_offered drafts_accepted cache_key conversation_id
                 cache_session cache_cause].sort.freeze
 LIVE_KEYS = %i[state busy id elapsed_s prompt_tokens prompt_processed prompt_total
-               max_output_tokens output_pieces tok_s phase park].sort.freeze
+               max_output_tokens output_pieces tok_s phase park cached_tokens].sort.freeze
 TOTALS_KEYS = %i[requests prompt_tokens cached_tokens output_tokens prompt_ms
                  decode_ms drafts_offered drafts_accepted].sort.freeze
 STATS_KEYS = %i[mean median p95 min max n].sort.freeze

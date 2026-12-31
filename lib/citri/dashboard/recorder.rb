@@ -24,7 +24,7 @@ module Citri
       IDLE_LIVE = {
         state: 'idle', busy: false, id: nil, elapsed_s: 0.0, prompt_tokens: 0,
         prompt_processed: 0, prompt_total: 0, max_output_tokens: nil,
-        output_pieces: 0, tok_s: 0.0, phase: nil, park: nil
+        output_pieces: 0, tok_s: 0.0, phase: nil, park: nil, cached_tokens: nil
       }.freeze
 
       EMPTY_STATS = { mean: 0.0, median: 0.0, p95: 0.0, min: 0.0, max: 0.0, n: 0 }.freeze
@@ -414,7 +414,7 @@ module Citri
           prompt_processed: active[:processed], prompt_total: active[:total],
           max_output_tokens: active[:max_output_tokens],
           output_pieces: active[:output_pieces], tok_s: tok_s,
-          phase: active[:phase], park: active[:park]
+          phase: active[:phase], park: active[:park], cached_tokens: active[:prefill_base]
         }
       end
 
