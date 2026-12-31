@@ -244,6 +244,7 @@ html[data-theme="light"] {
   thead th { color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; font-size: 10px; }
   .right { text-align: right; }
   .row-error { color: var(--danger); }
+  .row-cold { background: color-mix(in srgb, var(--info) 12%, transparent); }
   .err-class { color: var(--danger); font-weight: 600; }
   .empty { color: var(--muted); font-size: 11px; padding: 12px 0; margin: 0; }
 

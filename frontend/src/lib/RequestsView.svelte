@@ -59,12 +59,12 @@
       </tr></thead>
       <tbody>
         {#each rows as r, i (i + ':' + r.idFull)}
-          <tr class={r.errorClass !== EM_DASH ? 'row-error' : ''}>
+          <tr class={[r.errorClass !== EM_DASH ? 'row-error' : '', r.cold ? 'row-cold' : ''].filter(Boolean).join(' ')}>
             <td><code title={r.idFull}>{r.idShort}</code></td>
             <td class="num">{r.time}</td>
             <td><span class={`badge ${r.finishVariant}`}>{r.finish}</span></td>
             <td class="right">{r.prompt}</td>
-            <td class="right">{r.cached}</td>
+            <td class="right" aria-label={r.cold ? 'no cached prompt tokens' : undefined} title={r.cold ? 'cold cache' : undefined}>{r.cold ? '❄' : r.cached}</td>
             <td class="right">{r.output}</td>
             <td class="right fg-info">{r.prefillTokS}</td>
             <td class="right fg-success">{r.decodeTokS}</td>
