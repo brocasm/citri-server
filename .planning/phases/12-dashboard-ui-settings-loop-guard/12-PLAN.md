@@ -138,7 +138,7 @@ Trois chantiers sur le dashboard citri-server :
 - `frontend/src/lib/derive.js` (504 l.) : `mapRequestRow` l. 428-451
   (`cached: fmtCount(request.cached_tokens)`), `totalsView` l. 363-376
   (`cached`, `cacheUsage`), helpers `finished*`/`finishCounts` l. 389.
-- `frontend/src/lib/prefs.js` (57 l.) : localStorage theme + drops uniquement
+- `frontend/src/lib/prefs.js` (56 l.) : localStorage theme + drops uniquement
   (aucune persistance de settings serveur → décision 9 = serveur only).
 - `frontend/src/app.css` (314 l.) : `.queue-drop` l. 188-190
   (`fill: var(--juice); stroke: ...`), `.row-error` l. 236, `.badge.secondary`
@@ -158,7 +158,7 @@ Trois chantiers sur le dashboard citri-server :
   `default_engine`), `Router::Server.new(... busy_strict:, auto_switch:,
   default_engine:, settings_persist:)` l. 1052-1058 ; `AUDIT_KEYS` l. 52.
 - `lib/citri/router.rb` (715 l.) : `call` l. 68-88 (routes ; `/control/settings`
-  → `server_route`), `settings_route` l. 157-231 (GET → `settings_payload`,
+  → `settings_route`), `settings_route` l. 157-231 (GET → `settings_payload`,
   PUT avec CSRF `JSON_CONTENT_TYPE`, `MAX_SETTINGS_BODY`, validation par clé,
   `invalid_settings` 400, `settings_persist` → `conf_write_failed` 500,
   `@busy_strict/@auto_switch/@default_engine`), `settings_payload` l. 232-236,
@@ -325,14 +325,26 @@ Le recorder (process engine) ne connaît pas le guard → le routeur projette :
 
 ## Waves
 
-Chaque vague est exécutable en parallèle interne (fichiers disjoints) ; les
-vagues s'enchaînent dans l'ordre. Un task par fichier (ou groupe de fichiers
-disjoints des autres tasks de sa vague).
+Les vagues s'enchaînent dans l'ordre. Un task par fichier (ou groupe de
+fichiers disjoints des autres tasks de sa vague). **Exécution intra-vague** :
+parallèle autorisée en Wave 1 et Wave 3 (aucune dépendance entre tasks) ;
+**sérielle dans l'ordre listé en Wave 2** (12-03 et 12-04 consomment
+`coldCount`/`isColdRow`/`r.cold` exportés par 12-05) **et en Wave 4** (12-10
+câble `LoopGuard::Ingress`/`Egress` créés par 12-09). L'executor mono-slot
+exécute de toute façon la séquence 12-01 → 12-12.
 
-Convention `verify` Ruby : `<docker>` = `docker run --rm -v "$PWD":/src -w /src
-citri-ruby-test:latest` (gems minitest/rake/rack déjà installées, aucun
-`gem install` par test). Repli si l'image manque : image `ruby:3.3` + `gem
-install 'minitest:5.25.5' rake rack rackup webrick --no-document -q`.
+**TDD (`tdd: true` dans `.planning/config.json`)** : dans chaque task, le test
+listé est écrit et lancé **avant** le code (étape `RED` : il doit échouer pour
+la bonne raison, sortie conservée), puis l'implémentation, puis re-run `GREEN`.
+Les actions sont énumérées code d'abord pour la lecture ; l'ordre d'exécution
+est test-first.
+
+Convention `verify` Ruby (AGENTS.md : pas de Ruby sur l'hôte) : `<docker>` =
+`docker run --rm -v "$PWD":/src -w /src ruby:3.3 bash -lc "gem install
+'minitest:5.25.5' rake rack rackup webrick --no-document -q && <cmd>"`.
+Raccourci local toléré (image pré-construite, mêmes gems) : `docker run --rm -v
+"$PWD":/src -w /src citri-ruby-test:latest <cmd>` — même code testé, seul le
+`gem install` est évité.
 
 ### Wave 1 — Chantier A : UI cleanup
 
@@ -437,7 +449,9 @@ avant que 12-05 ne les fournisse (tests ciblés de 12-03/12-04 exécutés après
   1. **Contrat engine (tranché, ne pas re-débattre)** : `live` n'a aujourd'hui
      aucun champ de cache et `prompt_processed === 0` ne discrimine rien
      (l'entrée de queue naît à `processed: 0` avant le premier événement). Ajouter
-     `cached_tokens: active[:prefill_base]` (**sans `.to_i`**) au hash retourné
+     `cached_tokens: active[:prefill_base]` (**sans `.to_i`**, valeur observée du
+     moteur — jamais une valeur devinée : AGENTS.md « Never fabricate
+     `cache_session` / cold-cache keyless values ») au hash retourné
      par `build_live` (l. 411-418) : la valeur reste `nil` tant que le premier
      `processed` n'est pas arrivé (un `0` par défaut givrerait une requête dont
      le cache est inconnu) ; `cached_tokens: nil` dans
