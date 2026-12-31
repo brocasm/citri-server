@@ -31,7 +31,7 @@ Trois chantiers groupés sur le dashboard citri-server :
 
 ### Chantier C — Page Settings
 
-8. **Route `/settings` dédiée** (page SvelteKit séparée), accessible via lien dans header/footer.
+8. **Route `/settings` dédiée** (page SvelteKit séparée), accessible via lien dans header/footer. Servie sous le préfixe `/monitor` → URL `/monitor/settings`, fichier `frontend/src/routes/settings/+page.svelte`.
 9. **Persistance serveur** : config dans `server.conf`, édité via `GET/PUT /control/settings` (pattern `setSetting` existant, comme `busy_strict`/`auto_switch` HF14). Pas de localStorage.
 
 ### Chantier D — Loop guard hybride
@@ -59,9 +59,13 @@ Trois chantiers groupés sur le dashboard citri-server :
 - `frontend/src/lib/derive.js` — helpers cold cache, loop_guarded badge
 
 ### Backend (Ruby)
-- `lib/citri/dashboard/router.rb` — middleware loop guard (ingress + egress)
-- `lib/citri/dashboard/server.rb` — `GET/PUT /control/settings` étendu, snapshot `/metrics` avec `loop_guarded`
+- `lib/citri/router.rb` — câblage du loop guard (ingress + egress), settings, projection `loop_guarded` du snapshot
+- `lib/citri/router/loop_guard.rb` — NOUVEAU : détecteurs purs `Citri::Router::LoopGuard` (Ingress/Egress)
+- `lib/citri/dashboard/server.rb` — writer `settings_persist` persisté les clés loop guard ; `build_router` lit les 3 clés conf
 - `lib/citri/dashboard/config.rb` — lecture/écriture nouvelles clés
+- `lib/citri/dashboard/rack_support.rb` — `StaticBuild#monitor` : repli `<chemin>.html` pour servir `/monitor/settings`
+  (décision 7 : la carte WIP a besoin de savoir si la requête active est froide → `live.cached_tokens` additif dans
+  `lib/citri/dashboard/recorder.rb#build_live` = base de prefill, soit les tokens cachés)
 
 ## Références canoniques
 
