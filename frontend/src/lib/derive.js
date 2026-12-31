@@ -434,6 +434,8 @@ export function statsRow(stat, decimals = 1) {
 
 // --- request table ----------------------------------------------------------
 
+export const LOOP_GUARD_LABEL = 'loop guarded';
+
 export function mapRequestRow(request) {
   const id = typeof request.id === 'string' ? request.id : '';
   const short = id.startsWith('chatcmpl-') ? id.slice('chatcmpl-'.length, 'chatcmpl-'.length + 12) : id.slice(0, 12);

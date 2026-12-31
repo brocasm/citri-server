@@ -3,7 +3,7 @@
   import Citron from './Citron.svelte';
   import Counter from './Counter.svelte';
   import {
-    EM_DASH, agg, coldCount, contextInfo, decodeInfo, draftsView, elapsedAnchor,
+    EM_DASH, LOOP_GUARD_LABEL, agg, coldCount, contextInfo, decodeInfo, draftsView, elapsedAnchor,
     engineStatus, finishCounts, fmt, fmtInt, isColdRow, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
     ramInfo, timeLabel, totalsView, tweenDuration
   } from '#lib/derive.js';
@@ -151,6 +151,7 @@
   <div class={activeCold ? 'card wip-frost' : 'card'}>
     <div class="wip-head">
       <h2>Work in progress</h2>
+      {#if live?.loop_guarded === true}<span class="badge warning">{LOOP_GUARD_LABEL}</span>{/if}
       {#if queuedExtra > 0}
         <div class="queue-drops" role="img" aria-label={`${fmtInt(queuedExtra)} waiting for the engine slot`}>
           {#each Array(queuedExtra) as _, i (i)}
