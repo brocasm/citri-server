@@ -189,6 +189,9 @@ html[data-theme="light"] {
     width: 10px; height: 12px;
     fill: var(--juice); stroke: var(--citron-peel, var(--juice)); stroke-width: 1;
   }
+  .queue-drop.queued {
+    fill: var(--muted); stroke: var(--muted); opacity: 0.55;
+  }
   .wip-body { display: flex; gap: 16px; align-items: stretch; }
   .citri-col {
     flex: 0 0 190px; display: flex; flex-direction: column; align-items: center;

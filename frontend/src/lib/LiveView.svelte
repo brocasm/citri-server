@@ -13,7 +13,6 @@
   const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 
   // HF17: router queued counter (approximation — real queue is engine-side).
-  // Card only when the data is present.
   const queuedValue = $derived(finite(queued) ? queued : null);
   // phantom-requests fix: @queued counts router in-flight completions — it
   // INCLUDES the request being processed (the WIP card), and the engine queue
@@ -89,14 +88,6 @@
 
 <section class="grid cards" aria-label="Key indicators">
   <div class="card">
-    <div class="label">Model</div>
-    <div class="value wrap" title={engine?.model || EM_DASH}>{engine?.model || EM_DASH}</div>
-  </div>
-  <div class="card">
-    <div class="label">tok/s (live)</div>
-    <div class="value num">{liveTokS}</div>
-  </div>
-  <div class="card">
     <div class="label">Requests kept</div>
     <div class="value main num">{fmtInt(snapshot ? snapshot.requests_kept : null)} <small>/ {fmtInt(totals ? totals.requests : null)} kept</small></div>
   </div>
@@ -134,13 +125,6 @@
     <div class="value main num">{ram.engine} <small>VmRSS</small></div>
     <p class="side-line">child engine process</p>
   </div>
-  {#if queuedValue !== null}
-    <div class="card">
-      <div class="label">Queued</div>
-      <div class="value num">{fmtInt(queuedValue)} <small>pending</small></div>
-      <p class="side-line">in flight at the router — includes the request being processed; engine queue is invisible upstream</p>
-    </div>
-  {/if}
 </section>
 
 {#if showTrace}
@@ -168,7 +152,7 @@
       {#if queuedExtra > 0}
         <div class="queue-drops" role="img" aria-label={`${fmtInt(queuedExtra)} waiting for the engine slot`}>
           {#each Array(queuedExtra) as _, i (i)}
-            <svg class="queue-drop" viewBox="-8 0 16 17" aria-hidden="true">
+            <svg class={i === 0 ? 'queue-drop' : 'queue-drop queued'} viewBox="-8 0 16 17" aria-hidden="true">
               <path d="M0 0 C5 8 8 12 8 17 A8 8 0 0 1 -8 17 C-8 12 -5 8 0 0 Z" />
             </svg>
           {/each}

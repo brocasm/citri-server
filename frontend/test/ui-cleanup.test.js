@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const liveView = readFileSync(new URL('../src/lib/LiveView.svelte', import.meta.url), 'utf8');
+const appCss = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+
+test('Phase 12 removes the redundant Model, live tok/s, and queued KPI cards', () => {
+  assert.doesNotMatch(liveView, /label">Model</);
+  assert.doesNotMatch(liveView, /tok\/s \(live\)/);
+  assert.doesNotMatch(liveView, /Queued/);
+});
+
+test('Live tok/s remains in the WIP body and queued drops use a muted class', () => {
+  assert.match(liveView, /<div class="wip-body">[\s\S]*liveTokS/);
+  assert.match(liveView, /class=\{i === 0 \? 'queue-drop' : 'queue-drop queued'\}/);
+  assert.match(appCss, /\.queue-drop\.queued\s*\{[^}]*fill:\s*var\(--muted\);[^}]*stroke:\s*var\(--muted\);[^}]*opacity:\s*0\.55;/s);
+});
