@@ -51,6 +51,7 @@
   const transportLabel = $derived(TRANSPORT_LABELS[live.status] || TRANSPORT_LABELS.connecting);
   const badgeVariant = $derived(BADGE_VARIANT[live.status] || 'secondary');
   const engineState = $derived(engineStatus(live.snapshot));
+  const modelLabel = $derived(live.snapshot?.engine?.model || EM_DASH);
   const footerText = $derived(FOOTER_TEXT[live.status] || FOOTER_TEXT.connecting);
   const updatedLabel = $derived(live.updatedAt === null ? EM_DASH : timeLabel(live.updatedAt / 1000));
   const phaseAnnouncement = $derived.by(() => {
@@ -72,9 +73,11 @@
     <button type="button" class="ui-btn" aria-label="Toggle light/dark theme" onclick={toggleTheme}>
       Theme
     </button>
+    <a class="ui-btn" href="/monitor/settings" aria-label="Open settings">Settings</a>
     <div class="head-badges">
       <span class={`badge ${badgeVariant}`}>{transportLabel}</span>
       <span class={`badge ${engineState.variant}`}>{engineState.label}</span>
+      <span class="badge secondary">Model: {modelLabel}</span>
     </div>
   </header>
 
