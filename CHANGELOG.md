@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
+- Dashboard settings page at `/monitor/settings` with server-side persistence
+  of the live settings (no browser storage).
+- Router loop guard (ingress/egress): repeated similar prompts are annotated,
+  repeated engine responses are stopped, and guarded live/request rows are
+  tagged `loop_guarded` with a `loop guarded` badge in Requests and WIP.
+- Loop-guard settings `CITRI_LOOP_GUARD_ENABLED`,
+  `CITRI_LOOP_GUARD_THRESHOLD`, and `CITRI_LOOP_GUARD_SIMILARITY`, exposed
+  and updated through `/control/settings`.
+
+### Changed
+- Live view: removed the redundant Model, live tok/s, and Queued KPI cards;
+  model now appears in the header next to a Settings link.
+- WIP queue drops are muted except the first, and the WIP card frosts over
+  when a cold-cache prefill is active.
+- Requests rows show a ❄ marker for cold-cache (zero cached tokens) rows,
+  and the Live view summarizes the cold share of kept requests.
+
+### Added
 - HF25 Recorder `engine_lost`: closing the engine child with a request still
   in flight now appends a visible `finish: 'engine_lost'` history entry
   (zero usage, never fabricated) instead of dropping the request silently.
