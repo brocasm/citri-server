@@ -180,6 +180,17 @@ class BuildRouterDefaultEngineTest < Minitest::Test
     assert_nil get_settings(app)['default_engine']
   end
 
+  def test_build_router_persist_writes_loop_guard_keys
+    app = build_router_app
+    persist = app.instance_variable_get(:@settings_persist)
+    persist.call(loop_guard_enabled: false, loop_guard_threshold: 42, loop_guard_similarity: 0.95)
+
+    conf = Citri::Dashboard::Config.load(@router_conf)
+    assert_equal 'false', conf['CITRI_LOOP_GUARD_ENABLED']
+    assert_equal '42', conf['CITRI_LOOP_GUARD_THRESHOLD']
+    assert_equal '0.95', conf['CITRI_LOOP_GUARD_SIMILARITY']
+  end
+
   def test_build_router_put_toggle_only_keeps_autoup_backends
     app = build_router_app
     status, _headers, = app.call(env_for('/control/settings', method: 'PUT',
