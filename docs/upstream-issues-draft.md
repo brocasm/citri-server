@@ -25,7 +25,7 @@ Expose keyless cache-lineage id on `observe` events
 ### Body
 
 > Hi, thanks for `Citri::OpenAI#observe` in 0.1.4 — I'm building a separate
-> Rack middleware gem (`citri-dashboard`) for metrics and a monitor, using
+> Rack middleware gem (`citri-server`) for metrics and a monitor, using
 > `engine.observe` from `config.ru`.
 >
 > For keyless requests, the events give me `cached_tokens`/`cache_n` (the
@@ -205,7 +205,7 @@ Expose live decode progress on `observe` events
 ### Body
 
 > Hi, thanks for `Citri::OpenAI#observe` in 0.1.4 — I'm building a separate
-> Rack middleware gem (`citri-dashboard`) for metrics and a monitor, using
+> Rack middleware gem (`citri-server`) for metrics and a monitor, using
 > `engine.observe` from `config.ru`.
 >
 > During decode the observer only gets `:progress` with `field:` (one event per
