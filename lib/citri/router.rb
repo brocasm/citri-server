@@ -6,6 +6,7 @@ require_relative 'router/ports'
 require_relative 'router/supervisor'
 require_relative 'router/forwarder'
 require_relative 'router/session'
+require_relative 'router/loop_guard'
 
 module Citri
   module Router
@@ -29,6 +30,7 @@ module Citri
       # auto_switch makes /v1/chat/completions switch to the requested engine
       # instead of falling back to the mounted one.
       attr_accessor :busy_strict, :auto_switch
+      attr_reader :loop_guard_enabled, :loop_guard_threshold, :loop_guard_similarity
 
       # HF17: completions accepted but not finished yet. Approximation of the
       # queue — the real queue lives engine-side (citri-core SLOT), which the
@@ -40,7 +42,8 @@ module Citri
       def initialize(catalog:, supervisor:, dashboard:, forwarder: nil, server_handler: nil,
                      allowed_host: nil, busy_strict: false, auto_switch: false,
                      default_engine: nil, session: nil, settings_persist: nil,
-                     engine_host: '127.0.0.1')
+                     engine_host: '127.0.0.1', loop_guard_enabled: true,
+                     loop_guard_threshold: 15, loop_guard_similarity: 0.9)
         init_allowed_hosts(allowed_host)
         @catalog = catalog
         @supervisor = supervisor
@@ -63,6 +66,13 @@ module Citri
         # is never read from ENV inside lib/ (Phase 4 no-env gate).
         @session = session || ->(_env) { nil }
         @engine_host = engine_host
+        @loop_guard_enabled = loop_guard_enabled == true
+        @loop_guard_threshold = loop_guard_threshold.to_i
+        @loop_guard_similarity = loop_guard_similarity.to_f
+        @loop_guard_ingress = LoopGuard::Ingress.new(threshold: @loop_guard_threshold, similarity: @loop_guard_similarity)
+        @loop_guard_egress = LoopGuard::Egress.new
+        @loop_guarded_ids = []
+        @loop_guard_pending = 0
       end
 
       def call(env)
@@ -183,6 +193,21 @@ module Citri
           else
             return json(400, { error: 'invalid settings', code: 'invalid_settings' })
           end
+          if parsed.key?('loop_guard_enabled') && ![true, false].include?(parsed['loop_guard_enabled'])
+            return json(400, { error: 'invalid settings', code: 'invalid_settings' })
+          end
+          if parsed.key?('loop_guard_threshold') &&
+             (!parsed['loop_guard_threshold'].is_a?(Integer) || parsed['loop_guard_threshold'] < 1 || parsed['loop_guard_threshold'] > 1000)
+            return json(400, { error: 'invalid settings', code: 'invalid_settings' })
+          end
+          if parsed.key?('loop_guard_similarity') &&
+             (!parsed['loop_guard_similarity'].is_a?(Numeric) || parsed['loop_guard_similarity'] <= 0 || parsed['loop_guard_similarity'] > 1)
+            return json(400, { error: 'invalid settings', code: 'invalid_settings' })
+          end
+          changes[:loop_guard_enabled] = parsed['loop_guard_enabled'] if parsed.key?('loop_guard_enabled')
+          changes[:loop_guard_threshold] = parsed['loop_guard_threshold'] if parsed.key?('loop_guard_threshold')
+          changes[:loop_guard_similarity] = parsed['loop_guard_similarity'] if parsed.key?('loop_guard_similarity')
+
           # default_engine: absent = unchanged; null = clear. A string must not
           # carry forbidden chars BEFORE trimming ('qwen4\n' would survive a
           # strip check); empty after trim = clear; otherwise it must be a
@@ -221,6 +246,11 @@ module Citri
           if changes.key?(:default_engine)
             @default_engine = changes[:default_engine].empty? ? nil : changes[:default_engine]
           end
+          @loop_guard_enabled = changes[:loop_guard_enabled] if changes.key?(:loop_guard_enabled)
+          @loop_guard_threshold = changes[:loop_guard_threshold] if changes.key?(:loop_guard_threshold)
+          @loop_guard_similarity = changes[:loop_guard_similarity] if changes.key?(:loop_guard_similarity)
+          @loop_guard_ingress.reset if !@loop_guard_enabled
+          @loop_guard_ingress = LoopGuard::Ingress.new(threshold: @loop_guard_threshold, similarity: @loop_guard_similarity)
           json(200, settings_payload)
         else
           [405, { 'content-type' => 'text/plain', 'allow' => 'GET, HEAD, PUT' }, ["Method Not Allowed\n"]]
@@ -231,7 +261,10 @@ module Citri
       # is a catalog name or nil, never ''.
       def settings_payload
         { busy_strict: @busy_strict, auto_switch: @auto_switch,
-          default_engine: @default_engine, catalog: @catalog.keys.map(&:to_s).sort }
+          default_engine: @default_engine, catalog: @catalog.keys.map(&:to_s).sort,
+          loop_guard_enabled: @loop_guard_enabled,
+          loop_guard_threshold: @loop_guard_threshold,
+          loop_guard_similarity: @loop_guard_similarity }
       end
 
       # Supervisor fine-phase vocabulary (08-01): only these `:state` values
@@ -422,6 +455,7 @@ module Citri
       # In-flight bracket around a routed forward: begin/end mirror the
       # supervisor's in-flight count (cut: on >=500 or upstream exception).
       def routed_forward(backend, port, body, env)
+        body = prepare_loop_guard_request(body)
         count_routed(backend)
         begin_routed(backend)
         begin
@@ -431,6 +465,43 @@ module Citri
           raise
         end
         end_routed(backend, cut: result.is_a?(Array) && result[0].to_i >= 500)
+        guard_egress(result)
+      end
+
+      def prepare_loop_guard_request(body)
+        return body unless @loop_guard_enabled
+
+        guarded = @loop_guard_ingress.check(body)
+        return body unless guarded
+
+        @loop_guard_pending += 1
+        @loop_guard_ingress.annotate(body)
+      rescue StandardError
+        body
+      end
+
+      def guard_egress(result)
+        status, headers, body = result
+        return result unless @loop_guard_enabled
+
+        detector = LoopGuard::Egress.new
+        if body.respond_to?(:call)
+          [status, headers, Kernel.proc do |out|
+            begin
+              body.call(LoopGuard::LoopGuardSink.new(out, detector))
+            rescue LoopGuard::Stopped
+              nil
+            end
+          end]
+        elsif body.is_a?(Array)
+          return result unless detector.feed(body.join) == :stop
+
+          warn('citri-server: loop guard stopped a repeated engine response')
+          result
+        else
+          result
+        end
+      rescue StandardError
         result
       end
 
@@ -550,9 +621,27 @@ module Citri
       end
 
       def apply_overlay(backend, port, snap)
+        project_loop_guard(snap)
         overlay = metrics_overlay(backend, port)
         note_live(backend, snap['live']) if overlay['instance']
         snap.merge(overlay)
+      end
+
+      def project_loop_guard(snap)
+        live = snap['live']
+        if live.is_a?(Hash) && live['id'] && @loop_guard_pending.positive?
+          @loop_guarded_ids << live['id']
+          @loop_guarded_ids.shift while @loop_guarded_ids.size > 50
+          @loop_guard_pending -= 1
+        end
+        live['loop_guarded'] = true if live.is_a?(Hash) && @loop_guarded_ids.include?(live['id'])
+        Array(snap['requests']).each do |request|
+          next unless request.is_a?(Hash) && @loop_guarded_ids.include?(request['id'])
+
+          request['loop_guarded'] = true
+        end
+      rescue StandardError
+        nil
       end
 
       def note_live(backend, live)

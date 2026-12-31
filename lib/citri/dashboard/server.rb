@@ -1058,7 +1058,10 @@ module Citri
                                    busy_strict: conf.fetch('CITRI_BUSY_STRICT', 'false').to_s == 'true',
                                     auto_switch: Config.truthy?(conf.fetch('CITRI_AUTO_SWITCH', '')),
                                     default_engine: default_engine,
-                                    settings_persist: persist)
+                                    settings_persist: persist,
+                                    loop_guard_enabled: Config.truthy?(conf.fetch('CITRI_LOOP_GUARD_ENABLED', 'true')),
+                                    loop_guard_threshold: conf.fetch('CITRI_LOOP_GUARD_THRESHOLD', '15').to_i,
+                                    loop_guard_similarity: conf.fetch('CITRI_LOOP_GUARD_SIMILARITY', '0.9').to_f)
       end
 
       # Runner adapter (Phase 5, W2-T4; W3-T2): the daemon keeps its protocol

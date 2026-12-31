@@ -570,7 +570,9 @@ class RouterTest < Minitest::Test
     status, _headers, body = server.call(env_for('/control/settings'))
     assert_equal 200, status
     assert_equal({ 'busy_strict' => true, 'auto_switch' => false, 'default_engine' => nil,
-                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body)))
+                   'catalog' => %w[muse qwen4], 'loop_guard_enabled' => true,
+                   'loop_guard_threshold' => 15, 'loop_guard_similarity' => 0.9 },
+                 JSON.parse(read_body(body)))
   end
 
   def test_control_settings_put_changes_flags_hot_and_persists
@@ -585,7 +587,9 @@ class RouterTest < Minitest::Test
     # runtime applied: a follow-up GET reflects the new values
     _s, _h, body2 = server.call(env_for('/control/settings'))
     assert_equal({ 'busy_strict' => true, 'auto_switch' => true, 'default_engine' => nil,
-                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body2)))
+                   'catalog' => %w[muse qwen4], 'loop_guard_enabled' => true,
+                   'loop_guard_threshold' => 15, 'loop_guard_similarity' => 0.9 },
+                 JSON.parse(read_body(body2)))
     assert_equal([{ busy_strict: true, auto_switch: true }], persisted)
   end
 
@@ -594,12 +598,16 @@ class RouterTest < Minitest::Test
     status, _headers, body = server.call(env_for('/control/settings'))
     assert_equal 200, status
     assert_equal({ 'busy_strict' => false, 'auto_switch' => false, 'default_engine' => 'qwen4',
-                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body)))
+                   'catalog' => %w[muse qwen4], 'loop_guard_enabled' => true,
+                   'loop_guard_threshold' => 15, 'loop_guard_similarity' => 0.9 },
+                 JSON.parse(read_body(body)))
     server = build_server
     status, _headers, body = server.call(env_for('/control/settings'))
     assert_equal 200, status
     assert_equal({ 'busy_strict' => false, 'auto_switch' => false, 'default_engine' => nil,
-                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body)))
+                   'catalog' => %w[muse qwen4], 'loop_guard_enabled' => true,
+                   'loop_guard_threshold' => 15, 'loop_guard_similarity' => 0.9 },
+                 JSON.parse(read_body(body)))
   end
 
   def test_control_settings_get_normalizes_empty_default_engine_to_nil
@@ -616,7 +624,9 @@ class RouterTest < Minitest::Test
                                                   body: '{"default_engine":"qwen4"}'))
     assert_equal 200, status
     assert_equal({ 'busy_strict' => false, 'auto_switch' => false, 'default_engine' => 'qwen4',
-                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body)))
+                   'catalog' => %w[muse qwen4], 'loop_guard_enabled' => true,
+                   'loop_guard_threshold' => 15, 'loop_guard_similarity' => 0.9 },
+                 JSON.parse(read_body(body)))
     assert_equal([{ default_engine: 'qwen4' }], persisted)
     _s, _h, body2 = server.call(env_for('/control/settings'))
     assert_equal 'qwen4', JSON.parse(read_body(body2))['default_engine']
@@ -728,7 +738,40 @@ class RouterTest < Minitest::Test
     assert_equal({ 'error' => 'conf write failed', 'code' => 'conf_write_failed' }, JSON.parse(read_body(body)))
     _s, _h, body2 = server.call(env_for('/control/settings'))
     assert_equal({ 'busy_strict' => false, 'auto_switch' => false, 'default_engine' => 'muse',
-                   'catalog' => %w[muse qwen4] }, JSON.parse(read_body(body2)))
+                   'catalog' => %w[muse qwen4], 'loop_guard_enabled' => true,
+                   'loop_guard_threshold' => 15, 'loop_guard_similarity' => 0.9 },
+                 JSON.parse(read_body(body2)))
+  end
+
+  def test_control_settings_loop_guard_round_trip_validation_and_persistence
+    persisted = []
+    server = build_server(settings_persist: ->(changes) { persisted << changes })
+    status, _headers, body = server.call(env_for('/control/settings', method: 'PUT', body: JSON.generate(
+      loop_guard_enabled: false, loop_guard_threshold: 42, loop_guard_similarity: 0.95)))
+    assert_equal 200, status
+    settings = JSON.parse(read_body(body))
+    assert_equal false, settings['loop_guard_enabled']
+    assert_equal 42, settings['loop_guard_threshold']
+    assert_equal 0.95, settings['loop_guard_similarity']
+    assert_equal [{ loop_guard_enabled: false, loop_guard_threshold: 42, loop_guard_similarity: 0.95 }], persisted
+
+    [
+      { loop_guard_enabled: 'true' }, { loop_guard_threshold: 0 },
+      { loop_guard_threshold: '15' }, { loop_guard_similarity: 0 }, { loop_guard_similarity: 1.5 }
+    ].each do |invalid|
+      status, _headers, body = server.call(env_for('/control/settings', method: 'PUT', body: JSON.generate(invalid)))
+      assert_equal 400, status, invalid.inspect
+      assert_equal 'invalid_settings', JSON.parse(read_body(body))['code']
+    end
+    assert_equal 1, persisted.length
+  end
+
+  def test_control_settings_loop_guard_persistence_failure_does_not_mutate
+    server = build_server(settings_persist: ->(_changes) { raise 'read-only' })
+    status, = server.call(env_for('/control/settings', method: 'PUT', body: JSON.generate(loop_guard_threshold: 42)))
+    assert_equal 500, status
+    _status, _headers, body = server.call(env_for('/control/settings'))
+    assert_equal 15, JSON.parse(read_body(body))['loop_guard_threshold']
   end
 
   def test_control_settings_put_without_json_is_415
@@ -1189,6 +1232,61 @@ class RouterTest < Minitest::Test
                                                method: 'POST', body: '{"model":"muse"}')
     assert_equal 503, status
     assert_equal({ 'error' => 'engine unavailable' }, JSON.parse(read_body(body)))
+  end
+
+  def test_loop_guard_ingress_annotates_fifth_similar_prompt_when_enabled
+    forwarder = FakeForwarder.new
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, forwarder: forwarder,
+                          loop_guard_enabled: true, loop_guard_threshold: 5, loop_guard_similarity: 0.9)
+    raw = JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'same prompt' }])
+    4.times { server.call(env_for('/v1/chat/completions', method: 'POST', body: raw)) }
+    refute_includes forwarder.calls.last[:body], Citri::Router::LoopGuard::LOOP_MESSAGE
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
+    annotated = JSON.parse(forwarder.calls.last[:body])
+    assert_equal({ 'role' => 'system', 'content' => Citri::Router::LoopGuard::LOOP_MESSAGE }, annotated['messages'].last)
+  end
+
+  def test_loop_guard_ingress_disabled_does_not_annotate_or_feed_window
+    forwarder = FakeForwarder.new
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, forwarder: forwarder, loop_guard_enabled: false, loop_guard_threshold: 2)
+    raw = JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'same prompt' }])
+    2.times { server.call(env_for('/v1/chat/completions', method: 'POST', body: raw)) }
+    refute_includes forwarder.calls.last[:body], Citri::Router::LoopGuard::LOOP_MESSAGE
+  end
+
+  def test_loop_guard_egress_stream_writes_done_frame_and_closes_cleanly
+    chunk = JSON.generate(choices: [{ delta: { tool_calls: [{ function: { name: 'lookup', arguments: '{}' } }] } }])
+    frame = "data: #{chunk}\n\n"
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'text/event-stream' },
+                                   ->(out) { 3.times { out.write(frame) } }])
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, forwarder: forwarder, loop_guard_enabled: true)
+    out = FakeStream.new
+    _status, _headers, relay = server.call(env_for('/v1/chat/completions', method: 'POST', body: JSON.generate(model: 'muse')))
+    relay.call(out)
+    assert_equal 2, out.writes.count { |data| data.include?('tool_calls') }
+    assert_equal 1, out.writes.count { |data| data.include?("'finish_reason' => 'stop'") || data.include?('"finish_reason":"stop"') }
+    assert_equal 1, out.writes.count { |data| data.include?('data: [DONE]') }
+  end
+
+  def test_metrics_projection_marks_only_matching_guarded_request_and_live
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, [
+      JSON.generate(live: { id: 'chatcmpl-guarded', busy: true }, requests: [
+        { id: 'chatcmpl-guarded' }, { id: 'chatcmpl-other' }
+      ])
+    ]])
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, forwarder: forwarder)
+    server.instance_variable_set(:@loop_guard_pending, 1)
+    server.instance_variable_set(:@loop_guarded_ids, ['chatcmpl-guarded'])
+    _status, _headers, body = server.call(env_for('/metrics'))
+    parsed = JSON.parse(read_body(body))
+    assert_equal true, parsed['live']['loop_guarded']
+    assert_equal true, parsed['requests'][0]['loop_guarded']
+    refute parsed['requests'][1].key?('loop_guarded')
+    refute parsed.key?('loop_guarded')
   end
 
   def test_client_epipe_closes_upstream_without_raising

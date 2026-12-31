@@ -157,6 +157,9 @@ class BuildRouterDefaultEngineTest < Minitest::Test
     assert_equal %w[muse qwen4], settings['catalog']
     assert_equal false, settings['busy_strict']
     assert_equal false, settings['auto_switch']
+    assert_equal true, settings['loop_guard_enabled']
+    assert_equal 15, settings['loop_guard_threshold']
+    assert_equal 0.9, settings['loop_guard_similarity']
   end
 
   def test_build_router_put_default_engine_persists_only_autoup_key
@@ -189,6 +192,21 @@ class BuildRouterDefaultEngineTest < Minitest::Test
     assert_equal 'false', conf['CITRI_LOOP_GUARD_ENABLED']
     assert_equal '42', conf['CITRI_LOOP_GUARD_THRESHOLD']
     assert_equal '0.95', conf['CITRI_LOOP_GUARD_SIMILARITY']
+  end
+
+  def test_build_router_reads_loop_guard_conf_with_defaults
+    app = build_router_app
+    assert_equal [true, 15, 0.9],
+                 [app.loop_guard_enabled, app.loop_guard_threshold, app.loop_guard_similarity]
+
+    Citri::Dashboard::Config.set_key(@router_conf, 'CITRI_LOOP_GUARD_ENABLED', 'false')
+    Citri::Dashboard::Config.set_key(@router_conf, 'CITRI_LOOP_GUARD_THRESHOLD', '42')
+    Citri::Dashboard::Config.set_key(@router_conf, 'CITRI_LOOP_GUARD_SIMILARITY', '0.95')
+    conf = Citri::Dashboard::Config.load(@router_conf)
+    app = Citri::Dashboard::Server.build_router(conf, @supervisor,
+                                                { socket_path: File.join(@dir, 's.sock'), token_path: File.join(@dir, 'token') },
+                                                handler: ->(*_args) { { 'ok' => true } }, conf_path: @router_conf)
+    assert_equal [false, 42, 0.95], [app.loop_guard_enabled, app.loop_guard_threshold, app.loop_guard_similarity]
   end
 
   def test_build_router_put_toggle_only_keeps_autoup_backends

@@ -9,6 +9,7 @@ module Citri
     # all relay behavior and the ingress/egress instances own bounded windows.
     module LoopGuard
       LOOP_MESSAGE = '[loop-guard] Détection de requêtes similaires répétées. Pensez à varier votre approche.'
+      Stopped = Class.new(StandardError)
       TOOL_WINDOW = 10
       TOOL_REPS = 3
       TEXT_WINDOW = 24
@@ -199,6 +200,30 @@ module Citri
           when Array then value.map { |item| sort_json(item) }
           else value
           end
+        end
+      end
+
+      class LoopGuardSink
+        def initialize(out, detector)
+          @out = out
+          @detector = detector
+          @stopped = false
+        end
+
+        def write(chunk)
+          raise Stopped if @stopped
+
+          stopped = begin
+            @detector.feed(chunk) == :stop
+          rescue StandardError
+            false
+          end
+          return @out.write(chunk) unless stopped
+
+          @out.write("data: #{JSON.generate('choices' => [{ 'delta' => {}, 'finish_reason' => 'stop' }])}\n\n")
+          @out.write("data: [DONE]\n\n")
+          @stopped = true
+          raise Stopped
         end
       end
     end
