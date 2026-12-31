@@ -284,3 +284,48 @@ Details: `.planning/phases/11-autoupdate-workflow/` (11-CONTEXT.md, 11-PLAN.md).
 Worktree `auto-update-workflow`, branch `fix/auto-update-workflow` (off dev);
 executor running serial mono-slot. Release/deploy (deliver `147c820` + this
 phase to `main`, version > `0.1.12`) = PO gate.
+
+### Phase 12: Dashboard UI polish + Settings page + Hybrid loop guard (Captured — PO 2026-12-31)
+
+PO direction (2026-12-31, explore + brainstorming) : trois chantiers groupés —
+nettoyage UI des KPI du dashboard live, nouvelle page Settings, et loop guard
+hybride (ingress + egress) inspiré de `mw00/project-maya`.
+
+**Chantier A — UI cleanup (LiveView)** :
+- Supprimer carte KPI `Queued` (doublon avec les gouttes de la carte WIP).
+- Supprimer carte KPI `tok/s (live)`.
+- Supprimer carte `Model`, afficher le nom du model dans le header de la page.
+- WIP drops : 1 goutte colorée = en cours, les autres en gris/non-fill = en attente.
+
+**Chantier B — Cold cache indicators** :
+- Compteur de cold cache dans la carte `Cumulative tokens`.
+- Vue Requests : si `cached = 0`, remplacer le `0` par un flocon de neige ❄
+  et passer la row en effet visuel cold cache.
+- Carte WIP : si cold cache en cours, effet glacé sur la carte qui fond à la
+  fin du prefill ou au début de la requête suivante.
+
+**Chantier C — Page Settings** :
+- Nouvelle route `/settings` avec toggle loop guard + seuil configurable
+  (défaut 15 requêtes, similarité 90%).
+
+**Chantier D — Loop guard hybride (ingress × egress)** :
+Inspiré de `mw00/project-maya` (`serve/loop_guard.py`), étendu aux deux sens :
+
+| Sens | Détection | Action |
+|------|-----------|--------|
+| **Egress** (inspiré maya) | Répétitions de tokens/tool calls dans la sortie du modèle (TOOL_WINDOW, TOOL_REPS) | Force fermeture tag / termine turn |
+| **Ingress** | Requêtes entrantes similaires répétées (≥90% similarité, seuil configurable) | Append message d'avertissement + tag `loop_guarded` |
+
+Badge `loop_guarded` visible dans Requests + carte WIP.
+
+- [ ] R-51: UI cleanup — supprimer cartes `Queued`, `tok/s (live)`, `Model` de LiveView ; model dans header `+page.svelte`.
+- [ ] R-52: WIP drops — 1 goutte colorée (en cours), autres grises (en attente) dans LiveView.
+- [ ] R-53: Cold cache — compteur dans `Cumulative tokens` ; flocon ❄ + row styling si `cached=0` dans RequestsView ; effet glacé sur carte WIP.
+- [ ] R-54: Page `/settings` — route SvelteKit, toggle loop guard + seuil configurable (défaut 15, similarité 90%), persistance via `prefs.js`.
+- [ ] R-55: Loop guard egress — détection tokens/tool calls répétés dans la sortie (port de `serve/loop_guard.py` de maya).
+- [ ] R-56: Loop guard ingress — détection requêtes entrantes similaires (≥90%, seuil configurable), append message + tag `loop_guarded`.
+- [ ] R-57: Badge `loop_guarded` dans RequestsView + LiveView (carte WIP).
+
+Details: session explore 2026-12-31. Référence maya :
+https://github.com/mw00/project-maya (`serve/loop_guard.py`, PR #33, #640).
+Prêt pour `/gsd-discuss-phase` 12.
