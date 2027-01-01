@@ -58,6 +58,8 @@
   const engineAnnouncement = $derived(engineState.active ? `, ${engineState.label}` : '');
 </script>
 
+<svelte:head><title>Citri — Dashboard</title></svelte:head>
+
 <main>
   <header class="head">
     <div>
