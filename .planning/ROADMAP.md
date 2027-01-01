@@ -482,4 +482,12 @@ live in Phase 6 / quick tasks / Phase 10). Dispatch serial mono-slot
 - **Chevauchement Phase 11** : R-48 (logs explicites par étape) déjà livré via
   `8b16a50`/PR #25. Restent les gaps : SHA/version dans les logs, élément en échec
   nommé, politique de restart partiel.
-- Route : gsd-debug d'abord (prod « Phase: Failed · 1m 2s »), puis fix gsd-quick.
+- **Statut (2027-01-01)** : diagnostiqué — `.planning/debug/b8-autoupdate-logs-resilience.md`.
+  Cause racine par symptôme établie, reproduction isolée Docker ruby:3.3, baseline
+  156 runs / 647 assertions verte. Scope : **phase GSD dédiée** (PO 2027-01-01).
+- **Décisions PO (2027-01-01)** : restart partiel = `ok:false + restart:true +
+  installed: + failed:` ; SHA local = `checksums.yaml.gz` RubyGems, fallback
+  « inconnu → installer ».
+- Route : phase dédiée (discuss → plan → execute), TDD RED→GREEN, invariants
+  préservés (Updater never raises, AUDIT_KEYS code-only, UPDATE_TIMEOUT,
+  maybe_restart fire-once).
