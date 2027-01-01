@@ -133,15 +133,16 @@ html[data-theme="light"] {
   }
   .tabs [role="tab"][aria-selected="true"]:hover { color: var(--badge-info-text); }
 
-  /* Buttons (theme toggle). */
-  button.ui-btn {
+  /* Buttons (theme toggle, settings link): element-agnostic so the
+     header's <a> carries the same treatment as <button>. */
+  .ui-btn {
     appearance: none; background: var(--card); color: var(--fg);
     border: 1px solid var(--border); border-radius: 2px;
     font: inherit; font-size: 11px; text-transform: uppercase;
     letter-spacing: 0.1em; padding: 4px 12px; min-height: 24px; min-width: 24px;
-    cursor: pointer;
+    cursor: pointer; text-decoration: none; display: inline-block;
   }
-  button.ui-btn:hover { border-color: var(--info); }
+  .ui-btn:hover { border-color: var(--info); }
 
   /* Footer. */
   .foot {
