@@ -6,7 +6,7 @@ and land changes. For the configuration surface see
 [CONFIGURATION.md](CONFIGURATION.md); for the component layout see
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
-The repository is a Ruby gem (`citri-server`) plus a private SvelteKit app in
+The repository is a Ruby gem (`citri-server`) plus a SvelteKit app in
 `frontend/`. The frontend is built into `lib/citri/dashboard/build/`, which is
 gitignored and packaged into the gem at release time — so no committed build
 tree exists and you produce it yourself.
@@ -24,10 +24,10 @@ Prerequisites:
 
 Steps:
 
-1. Clone the repository. `origin` is the Gitea server and `github` is a mirror.
+1. Clone the public repository.
 
    ```bash
-   git clone https://gitea.grevire.dev/Grevire/citri-server.git
+   git clone https://github.com/brocasm/citri-server.git
    cd citri-server
    ```
 
@@ -135,7 +135,6 @@ Every script and task defined in the repository:
 | `cd frontend && npm test` | `node --test "test/*.test.js"` against `frontend/test/`. |
 | `cd frontend && npm run dev` | `vite dev` for frontend iteration. |
 | `node --test scripts/release-notes.test.mjs scripts/publish-release.test.mjs scripts/release-workflow.test.mjs` | Tests for the release tooling scripts. |
-| `node scripts/apply-branch-protection.mjs` | Re-applies branch protection through the Gitea API; run by the `Branch Protection` workflow with `GITEA_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_SERVER_URL`. |
 
 Docker equivalents for a host without Ruby, matching the CI workflow:
 
@@ -155,9 +154,8 @@ No linter or formatter is configured in this repository: there is no
 `.rubocop.yml`, `.editorconfig`, ESLint, Prettier or Biome config, and no CI
 lint step. Style is held by convention, so match the surrounding file:
 
-- Every Ruby file starts with `# frozen_string_literal: true` — all 46 tracked
-  Ruby files under `lib/`, `test/`, `exe/` plus `Rakefile` and the gemspec carry
-  it. Two-space indentation.
+- Ruby files under `lib/`, `test/` and `exe/`, plus `Rakefile` and the gemspec,
+  start with `# frozen_string_literal: true`. Two-space indentation.
 - The frontend is ESM (`"type": "module"` in `frontend/package.json`) with
   two-space indentation. Components live in `frontend/src/lib/*.svelte`; rune
   modules use the `.svelte.js` suffix (`controls.svelte.js`, `live.svelte.js`),
@@ -171,29 +169,18 @@ lint step. Style is held by convention, so match the surrounding file:
 - Svelte 5, `@sveltejs/kit` 3.6, `vite` 8 and `tailwindcss` 4 are pinned to
   exact versions in `frontend/package.json` devDependencies.
 
-## Branch conventions
+## Public contribution workflow
 
-The branching model is documented in `AGENTS.md`:
-
-- `main` is delivery. It is never committed to directly; changes land via pull
-  requests from `dev`. It is mirrored to GitHub (`brocasm/citri-server`).
-- `dev` is integration. All feature work branches from `dev` and merges back to
-  `dev`; `dev` → `main` happens by pull request once validated. `dev` is
-  Gitea-only.
-- `live` is the deployment marker for the `gpu-box` production host. It points
-  at a validated `main` commit (fast-forward) and is Gitea-only, never pushed to
-  GitHub.
-- Feature branches are cut from `dev` and open pull requests back to `dev`.
-
-Branch names in use follow a `type/kebab-summary` shape — `feat/…`, `fix/…`,
-`release/0.1.9`. No naming rule is written down beyond the branch model above.
+Use the public GitHub repository (<https://github.com/brocasm/citri-server>) for
+issues and pull requests. Create a feature branch from `main`, run the frontend
+and Ruby test suites locally before opening the PR, and open the PR against
+`main`. Do not push directly to `main` or create tags.
 
 ## PR process
 
-- Open the pull request against `dev` for feature work, or `dev` → `main` for a
-  validated integration. The `ci` workflow (`.gitea/workflows/ci.yml`) triggers
-  on `pull_request` targeting `dev` or `main`; its single `gate` job runs, in
-  order:
+- Open the pull request on GitHub (<https://github.com/brocasm/citri-server>)
+  against `main`. Run the frontend and Ruby test suites locally before opening
+  the PR. The repository's CI workflow runs, in order:
   1. frontend `npm ci`, `npm run build`, `npm test` on Node 22;
   2. copy `frontend/build/.` into `lib/citri/dashboard/build/`;
   3. `rake test` inside `docker run ruby:3.3` with
@@ -207,16 +194,6 @@ Branch names in use follow a `type/kebab-summary` shape — `feat/…`, `fix/…
   are gitignored — do not commit a build tree.
 - There is no pull request template or issue template in the repository, so
   nothing else is required by file convention; `CONTRIBUTING.md` documents the
-  branch and PR conventions, and `AGENTS.md` is the source of the branch and
-  release rules.
-- Branch protection on `main` is re-applied by the `Branch Protection` workflow
-  (`.gitea/workflows/branch-protection.yml`) on every push to `main` and on
-  `workflow_dispatch`, via `scripts/apply-branch-protection.mjs`.
-- Merging to `main` is the publish authorization: the `release` workflow
-  (`.gitea/workflows/release.yml`) runs on push to `main` and bumps the patch
-  version in `lib/citri/dashboard/version.rb`, promotes `## Unreleased` in
-  `CHANGELOG.md`, commits `chore(release): vX.Y.Z [skip ci]`, tags `vX.Y.Z`,
-  mirrors `main` and the tag to GitHub, builds the frontend and the gem in
-  Docker, publishes `citri-server.gem` + `SHA256SUMS` to Gitea and the GitHub
-  mirror, and pushes the gem to RubyGems when the version is not already
-  published.
+  contribution conventions.
+- Release publication and branch protection are handled by the maintainer;
+  contributors must not create tags or publish releases.
