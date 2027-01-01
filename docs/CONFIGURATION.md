@@ -81,10 +81,16 @@ strict line regex `\A([A-Z][A-Z0-9_]*)=(.*)\z`:
 - Any missing required key raises: `missing key(s) in <path>: ...`.
 - A missing file raises: `missing <path> - run: citri-server install --allowed-host <hosts>`.
 
-`Config.set_key(path, key, value)` is the write path: it replaces the existing
+`Config.set_key(path, key, value)` is the single-key atomic write path: it replaces the existing
 `KEY=...` line (or appends one), quotes the value as `KEY='value'`, and
 rewrites atomically (tmp file + rename in the same directory). Only allowlisted
-keys are accepted.
+keys are accepted. `Config.set_keys(path, updates)` is the batch write path
+used by `/control/settings`: it takes an ordered array of `[key, value]`
+pairs, validates every key against `KEYS + OPTIONAL` before writing, stages
+all replacements over one UTF-8 read of the conf, and commits the whole batch
+with a single tmp write + single rename. Any failure raises `Config::Error`
+and leaves the conf byte-identical (the tmp file is removed in `ensure`); an
+empty batch is a no-op after validation.
 
 ### Engine parameters are not in the conf
 
@@ -137,8 +143,8 @@ Note on the loop-guard keys: `Server.build_router` reads all three
 `CITRI_LOOP_GUARD_*` values from the conf (falling back to `true`, `15` and
 `0.9`) and passes them to `Router::Server`. `PUT /control/settings` changes
 them hot (it rebuilds `LoopGuard::Ingress` with the new threshold and
-similarity) and persists them back to the conf by `Config.set_key`, so the
-saved value survives a restart.
+similarity) and persists them back to the conf through the settings batch
+(`Config.set_keys`), so the saved value survives a restart.
 
 ### Keys written by `citri-server install` (13)
 
@@ -240,7 +246,7 @@ the user, working directory, gem home and `serve` command, and is started with
 
 ### Runtime settings (write-through to the conf)
 
-`PUT /control/settings` (used by the dashboard Settings page at `/monitor/settings`) accepts a JSON object and applies changes hot, then persists them with `Config.set_key`:
+`PUT /control/settings` (used by the dashboard Settings page at `/monitor/settings`) accepts a JSON object, validates every field, persists the submitted changes as one batch with `Config.set_keys`, then mutates runtime state:
 
 | JSON field | Conf key written | Validation |
 |------------|-----------------|------------|
@@ -252,7 +258,7 @@ the user, working directory, gem home and `serve` command, and is started with
 | `loop_guard_similarity` | `CITRI_LOOP_GUARD_SIMILARITY` | number greater than `0` and at most `1` |
 
 A persistence failure answers `500 {"error":"conf write failed","code":"conf_write_failed"}`
-and leaves the runtime fields unchanged (persist happens before mutation). An
+and leaves both the conf file (byte-identical) and the runtime fields unchanged. An
 invalid field answers `400 {"error":"invalid settings","code":"invalid_settings"}`.
 A non-JSON content type is refused (`415`), and the body is capped at 1024
 bytes.

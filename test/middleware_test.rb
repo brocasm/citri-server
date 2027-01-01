@@ -268,6 +268,18 @@ class MiddlewareTest < Minitest::Test
     end
   end
 
+  def test_monitor_invalid_utf8_percent_encoded_paths_return_404_not_raise
+    # Audit F8: an invalid UTF-8 decode must be rejected as 404, never raise.
+    ['/monitor/%FF', '/monitor/%C3', '/monitor/sub%FF', '/monitor/foo%FF.html'].each do |path|
+      status, headers, body = @middleware.call(env_for(path))
+      raw = read_body(body)
+      assert_equal 404, status, "path #{path} did not return 404"
+      assert_equal 'text/plain', headers['content-type']
+      assert_equal "File not found\n", raw
+      refute_includes raw, 'TOP-SECRET-OUTSIDE-ROOT'
+    end
+  end
+
   def test_middleware_observer_failure_does_not_break_requests
     poison = Hash.new { |_hash, _key| raise 'boom' }
     quiet do

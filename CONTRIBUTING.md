@@ -2,7 +2,7 @@
 
 # Contributing to citri-server
 
-`citri-server` is a Ruby gem (Ruby `>= 3.2`) that wraps a Citri engine (`>= 0.1.4`): a Rack middleware plus a monolithic router and control daemon, serving `/metrics`, `/metrics/stream` and a static SvelteKit dashboard built from `frontend/` and shipped inside the gem. Contributions are expected to keep both test suites green and to preserve the configuration and build rules the CI gate enforces.
+`citri-server` is a Ruby gem (Ruby `>= 3.2`) that wraps a Citri engine (`>= 0.1.4`): a Rack middleware plus a monolithic router and control daemon, serving `/metrics`, `/metrics/stream` and a static SvelteKit dashboard built from `frontend/` and shipped inside the gem. Contributions are expected to keep all test suites green and to preserve the configuration and build rules the CI gate enforces.
 
 ## Development setup
 
