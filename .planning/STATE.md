@@ -106,3 +106,10 @@ last_activity_desc: Phase 13 recorder/live-contract merged on dev; Phase 14 plan
 - Merged on dev (3032628). Plan checked (PASSED, 0 blockers/warnings), executed (318e855, 38574b1, 32122e4), reviewed APPROVE WITH NOTES (0 blockers, 1 WARNING — Gemfile.lock residue reverted; security defenses preserved, parity held, docs accurate).
 - Independent verification on merged dev: static_build 4/57, middleware 26/309, router 94/542, config 30/225, server 127/549, loop_guard 17/109, sse 14/90, recorder 56/676 — all green. Worktree + branch cleaned.
 - Audit chain 13→14→15→16 CLOSED on dev. PO gates pending: push, PR dev→main, deploy, CHANGELOG Unreleased entry.
+
+## Post-chain PO gates (Completed 2027-01-01)
+- CHANGELOG Unreleased entries for phases 15-16 added (644e9e8); dev reconciled with origin/main v0.1.16 (b1242c7).
+- PR #34 dev→main merged (phases 13-16 audit chain) → release v0.1.17 (1cb5c3b).
+- Phase 14 review W2 follow-up: egress carry buffer capped at 64 KiB with observable overflow drop (f87c80e, merged 6f4c4d3); PR #35 merged → release v0.1.18 (4a8c842).
+- Deploy: live marker advanced to main; cachyos (kirosbr@100.144.33.185, ~/citri-server-live) pulled v0.1.18, service restarted, live verification green: /monitor/ 200, /monitor/%FF 404, /metrics 200, /v1/models 200.
+- Remaining optional follow-up: phase 15 optional server-level set_keys failure test (low priority).
