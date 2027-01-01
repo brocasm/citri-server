@@ -51,6 +51,7 @@ class RecorderTest < Minitest::Test
     assert_equal 0.0, live[:tok_s]
     assert_equal 'prefill', live[:phase]
     assert_nil live[:park]
+    assert_nil live[:cached_tokens]
     assert_equal 0.0, live[:elapsed_s]
 
     mono.advance(1.5)
@@ -67,6 +68,7 @@ class RecorderTest < Minitest::Test
 
     engine.emit(:progress, { id: ID_A, processed: 300, total: 1200 })
     live = rec.snapshot[:live]
+    assert_equal 300, live[:cached_tokens]
     assert_equal 300, live[:prompt_processed]
     assert_equal 1200, live[:prompt_total]
     assert_equal 1200, live[:prompt_tokens]
@@ -75,6 +77,7 @@ class RecorderTest < Minitest::Test
     mono.advance(0.5)
     engine.emit(:progress, { id: ID_A, processed: 1000, total: 1200 })
     live = rec.snapshot[:live]
+    assert_equal 300, live[:cached_tokens]
     assert_equal 1000, live[:prompt_processed]
     # Fresh rate excludes the cached baseline: (1000 - 300) / 0.5.
     assert_in_delta 1400.0, live[:tok_s], 0.01
@@ -83,6 +86,16 @@ class RecorderTest < Minitest::Test
     live = rec.snapshot[:live]
     assert_equal 1200, live[:prompt_processed]
     assert_equal 1200, live[:prompt_total]
+  end
+
+  def test_live_cached_tokens_is_nil_then_prefill_base
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 1200, limit: 512 })
+    assert_nil rec.snapshot[:live][:cached_tokens]
+
+    engine.emit(:progress, { id: ID_A, processed: 0, total: 1200 })
+    assert_equal 0, rec.snapshot[:live][:cached_tokens]
   end
 
   def test_decode_progress_maps_field_to_phase_and_counts_pieces
@@ -582,6 +595,48 @@ class RecorderTest < Minitest::Test
     assert_equal 0, empty.snapshot[:totals][:requests]
     assert_equal 'idle', empty.snapshot[:live][:state]
     assert_equal 0, empty.snapshot[:live][:prompt_tokens]
+  end
+
+  def test_cold_cache_total_accumulates_only_observed_zero_cache_usage
+    engine = FakeEngine.new
+    rec = Recorder.new(engine, history_limit: 2)
+
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+
+    # Missing or malformed usage is not evidence of a cold cache.
+    engine.emit(:start, { id: 'missing', prompt_tokens: 10 })
+    engine.emit(:finish, { id: 'missing', finish: 'error' })
+    engine.emit(:start, { id: 'malformed', prompt_tokens: 10 })
+    engine.emit(:finish, { id: 'malformed', finish: 'error',
+                           usage: { prompt_tokens_details: { cached_tokens: '0' } } })
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+
+    engine.emit(:start, { id: 'cold-usage', prompt_tokens: 10 })
+    engine.emit(:finish, { id: 'cold-usage', finish: 'stop',
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 0 } } })
+    assert_equal 1, rec.snapshot[:totals][:cold_cache_total]
+
+    # The legacy timings field is an explicit cache measurement too.
+    engine.emit(:start, { id: 'cold-timings', prompt_tokens: 10 })
+    engine.emit(:finish, { id: 'cold-timings', finish: 'stop', timings: { cache_n: 0 } })
+    assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
+
+    engine.emit(:start, { id: 'warm', prompt_tokens: 10 })
+    engine.emit(:finish, { id: 'warm', finish: 'stop',
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 5 } } })
+    assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
+
+    # The bound on retained rows must not bound this boot-lifetime counter.
+    assert_equal 2, rec.snapshot[:requests].size
+    assert_equal 5, rec.snapshot[:totals][:requests]
+
+    # Engine loss fabricates a zero-valued history row; that is not observed
+    # cold-cache usage and must not inflate the cumulative counter.
+    engine.emit(:start, { id: 'interrupted', prompt_tokens: 10 })
+    rec.close
+    assert_equal 'engine_lost', rec.snapshot[:requests].first[:finish]
+    assert_equal 6, rec.snapshot[:totals][:requests]
+    assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
   end
 
   def test_optional_cache_fields_null_without_hook

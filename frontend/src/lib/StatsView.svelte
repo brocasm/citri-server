@@ -1,6 +1,6 @@
 <script>
   import {
-    EM_DASH, draftsView, finishCounts, fmtInt, statsRow, totalsView
+    EM_DASH, finishCounts, fmtInt, statsRow, totalsView
   } from '#lib/derive.js';
 
   let { snapshot = null } = $props();
@@ -39,7 +39,6 @@
     <div><span class="label">Requests</span><span class="value num">{totals ? fmtInt(totals.requests) : EM_DASH}</span></div>
     <div><span class="label">Draft acceptance</span><span class="value num">{acceptance}</span></div>
   </div>
-  <p class="side-line num">Drafts: {draftsView(totals)}</p>
   <div class="finish-line">
     <span class="label">Finish counts</span>
     <div class="log-counts num">

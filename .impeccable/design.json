@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2027-01-01T07:55:49Z",
+  "title": "Design System: Citri Dashboard — Blueprint Signal",
+  "extensions": {
+    "colorMeta": {
+      "bg": { "role": "neutral", "displayName": "Panel Navy", "canonical": "#071426" },
+      "card": { "role": "neutral", "displayName": "Instrument Card", "canonical": "#0D213D" },
+      "fg": { "role": "neutral", "displayName": "Readout White", "canonical": "#EAF3FF" },
+      "muted": { "role": "neutral", "displayName": "Panel Grey", "canonical": "#A6BED8" },
+      "border": { "role": "neutral", "displayName": "Wire Blue", "canonical": "#2C4C73" },
+      "info": { "role": "primary", "displayName": "Cobalt Signal", "canonical": "#62C8FF" },
+      "success": { "role": "secondary", "displayName": "Mint OK", "canonical": "#4CE0B3" },
+      "danger": { "role": "secondary", "displayName": "Alarm Rose", "canonical": "#FF7A9C" },
+      "warning": { "role": "secondary", "displayName": "Amber Caution", "canonical": "#FFC857" },
+      "juice": { "role": "tertiary", "displayName": "Lemon Juice", "canonical": "#FFD447" }
+    },
+    "typographyMeta": {
+      "body": { "displayName": "Body", "purpose": "All text; single monospace stack, tabular numerals for data." },
+      "headline": { "displayName": "Headline", "purpose": "Page title in .head only (18px, +0.2em, uppercase)." },
+      "cardTitle": { "displayName": "Card Title", "purpose": "Panel h2, cobalt (11px, +0.16em, uppercase)." },
+      "label": { "displayName": "Label", "purpose": "Engraved panel captions and table heads." }
+    },
+    "shadows": [
+      { "name": "frost-inset", "value": "inset 0 0 0 1px color-mix(in srgb, var(--info) 30%, transparent), inset 0 0 26px color-mix(in srgb, var(--info) 10%, transparent)", "purpose": "Cold-prefill frost on the citron gauge enclosure only — never whole cards." }
+    ],
+    "motion": [
+      { "name": "phase-fade", "value": "opacity 0.2s ease", "purpose": "Phase/state crossfade." },
+      { "name": "knob-slide", "value": "transform 0.15s ease", "purpose": "Switch knob." },
+      { "name": "gauge-level", "value": "transform 0.6s ease", "purpose": "Citron juice level." },
+      { "name": "ambient-loop", "value": "1.5s–5.5s linear/ease infinite", "purpose": "Waves, drops, flakes, sheen; hidden entirely under prefers-reduced-motion." }
+    ],
+    "breakpoints": [
+      { "name": "pair", "value": "900px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Instrument card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Panel with info top rail; label-above/value-below cells.",
+      "html": "<section class=\"card\"><div class=\"label\">Requests kept</div><div class=\"value main num\">12 <small>/ 20 kept</small></div></section>",
+      "css": ".card { background: var(--card); border: 1px solid var(--border); border-top: 2px solid var(--info); border-radius: 2px; padding: 14px; } .card .label { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.12em; } .card .value { font-size: 15px; font-weight: 600; margin-top: 2px; } .card .value.main { font-size: 20px; font-weight: 700; line-height: 1.2; } .num { font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Status badge",
+      "kind": "chip",
+      "refersTo": "badge-success",
+      "description": "Filled uppercase chip; fixed badge-text pairs, never --fg on fills.",
+      "html": "<span class=\"badge success\">live</span> <span class=\"badge secondary\">Model: —</span>",
+      "css": ".badge { display: inline-block; border-radius: 2px; border: 1px solid var(--border); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.12em; padding: 2px 8px; } .badge.success { background: var(--success); color: var(--badge-success-text); border-color: var(--success); } .badge.secondary { background: var(--border); color: var(--badge-secondary-text); }"
+    },
+    {
+      "name": "Action button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Squared monospace button; state variants tint text/border, fill on hover.",
+      "html": "<button class=\"btn success\">Start</button> <button class=\"ui-btn\">Theme</button>",
+      "css": ".btn { appearance: none; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 2px; font: inherit; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; padding: 8px 16px; min-height: 32px; cursor: pointer; } .btn.success { border-color: var(--success); color: var(--success); } .btn.success:hover:not(:disabled) { background: var(--success); color: var(--badge-success-text); } .ui-btn { appearance: none; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 2px; font: inherit; font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; padding: 4px 12px; min-height: 24px; cursor: pointer; } .ui-btn:hover { border-color: var(--info); }"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "refersTo": "card",
+      "description": "Bottom-ruled squared triggers; selected = cobalt fill.",
+      "html": "<div class=\"tabs\" role=\"tablist\"><button role=\"tab\" aria-selected=\"true\">Live</button><button role=\"tab\" aria-selected=\"false\">Stats</button></div>",
+      "css": ".tabs { border-bottom: 1px solid var(--border); display: flex; gap: 0; } .tabs [role=\"tab\"] { appearance: none; background: none; color: var(--muted); border: 1px solid var(--border); border-bottom: none; font: inherit; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.16em; padding: 9px 18px; margin-right: -1px; cursor: pointer; } .tabs [role=\"tab\"][aria-selected=\"true\"] { background: var(--info); color: var(--badge-info-text); border-color: var(--info); margin-bottom: -1px; }"
+    },
+    {
+      "name": "Citron gauge",
+      "kind": "custom",
+      "refersTo": "card",
+      "description": "Signature SVG lemon: phase-tinted juice level, drops (busy) or snowflakes (cold prefill).",
+      "html": "<svg viewBox=\"150 70 380 375\" role=\"progressbar\" aria-label=\"prefill 25%\" class=\"lemon\"><path class=\"peel\" d=\"M186 200 C200 190 220 170 245 140 C285 100 395 100 435 140 C460 170 480 190 494 200 C480 210 460 230 435 260 C395 300 285 300 245 260 C220 230 200 210 186 200 Z\"/></svg>",
+      "css": ".lemon .pulp { fill: var(--card); } .lemon .peel { fill: none; stroke: var(--juice); stroke-width: 3; stroke-linejoin: round; } .lemon .juice { fill: var(--juice); } .lemon .leaf { fill: var(--success); } .lemon .level { transition: transform 0.6s ease; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Blueprint Signal — a cobalt instrument panel",
+    "overview": "The dashboard reads as an instrument cluster: panels wired into a faint blueprint grid on the background, one cobalt signal color for structure, monospace uppercase readouts with tabular numerals. Depth is tonal layering and accent rails, never shadows or blur (the cold-prefill frost on the gauge well is the one sanctioned exception). Dark is the default theme; light is an exact twin palette.",
+    "keyCharacteristics": [
+      "Cobalt-on-navy instrument palette, twin dark/light themes",
+      "All-monospace; hierarchy via uppercase + letter-spacing",
+      "Flat: 1px borders, 2px radius, rails instead of shadows",
+      "--info = structure; status colors = state only",
+      "Signature Citron lemon gauge with drops/snowflake states"
+    ],
+    "rules": [
+      { "name": "The Fixed Badge Text Rule", "body": "Filled badges use their paired --badge-*-text value, never --fg.", "section": "colors" },
+      { "name": "The One Signal Rule", "body": "--info is structural only; status colors encode state only.", "section": "colors" },
+      { "name": "The Tabular Rule", "body": "Any updating or aligning number sits inside .num.", "section": "typography" }
+    ],
+    "dos": [
+      "Do use theme tokens, never raw hex",
+      "Do keep the badge text pairs exactly as tokenized",
+      "Do theme browser surfaces (selection, focus, carets) from the palette"
+    ],
+    "donts": [
+      "Don't add drop shadows or blur outside the citron frost scope",
+      "Don't exceed 2px radius (except the 999px switch pill)",
+      "Don't add a second type family or sentence-case micro-labels",
+      "Don't apply frost to whole cards",
+      "Don't introduce component-library styling (DaisyUI etc.)",
+      "Don't animate under prefers-reduced-motion"
+    ]
+  }
+}

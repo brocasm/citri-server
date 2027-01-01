@@ -1,19 +1,17 @@
 <script>
-  import { Switch } from 'bits-ui';
   import Citron from './Citron.svelte';
   import Counter from './Counter.svelte';
   import {
-    EM_DASH, agg, contextInfo, decodeInfo, draftsView, elapsedAnchor,
-    engineStatus, finishCounts, fmt, fmtInt, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
+    EM_DASH, LOOP_GUARD_LABEL, TRANSPORT_LABELS, agg, contextInfo, decodeInfo, draftsView, elapsedAnchor,
+    engineStatus, finishCounts, fmt, fmtAge, fmtInt, idleLine, isColdRow, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
     ramInfo, timeLabel, totalsView, tweenDuration
   } from '#lib/derive.js';
 
-  let { snapshot = null, status = 'connecting', intervalMs = 2000, dropsEnabled = true, onDropsChange = () => {}, queued = null } = $props();
+  let { snapshot = null, status = 'connecting', intervalMs = 2000, queued = null } = $props();
 
   const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 
   // HF17: router queued counter (approximation — real queue is engine-side).
-  // Card only when the data is present.
   const queuedValue = $derived(finite(queued) ? queued : null);
   // phantom-requests fix: @queued counts router in-flight completions — it
   // INCLUDES the request being processed (the WIP card), and the engine queue
@@ -34,6 +32,12 @@
   const newest = $derived(snapshot && snapshot.requests && snapshot.requests[0] ? snapshot.requests[0] : null);
   const fc = $derived(finishCounts(snapshot ? snapshot.finish_counts : null, snapshot ? snapshot.lost : null));
   const tv = $derived(totalsView(totals));
+  const coldCacheTotal = $derived(fmtInt(snapshot?.totals?.cold_cache_total));
+  // Falling drops are the default ambient animation while busy; a
+  // cold-cache prefill swaps them for snowflakes (Citron), and drops
+  // return when the frost ends.
+  const dropsActive = $derived(!!(live && live.busy));
+  const activeCold = $derived(!!(live && live.busy && live.state === 'prefill' && isColdRow(live)));
   const pre = $derived(prefillInfo(live));
   const dec = $derived(decodeInfo(live));
   const timing = $derived(prefillTiming(live));
@@ -78,34 +82,36 @@
     live && live.state === 'decode' ? 100 :
     live && live.state === 'prefill' && pre.pct !== null ? pre.pct : 0
   );
-  const dropsActive = $derived(dropsEnabled && !!(live && live.busy));
   const liveTokS = $derived(live ? fmt(live.tok_s, 1) : EM_DASH);
   const prefillDenom = $derived(
     live && finite(live.prompt_total) && live.prompt_total > 0 ? fmtInt(live.prompt_total) : EM_DASH
   );
   const stateKey = $derived(live ? live.state : 'connecting');
   const ram = $derived(ramInfo(snapshot ? snapshot.system : null));
+  const busy = $derived(!(!live || !live.busy));
+  // Stale banner age: whole seconds since the last accepted snapshot.
+  // live is null until the first snapshot (prerender) — guard.
+  const ageSec = $derived(!live || live.updatedAt === null ? null : Math.max(0, Math.floor((Date.now() - live.updatedAt) / 1000)));
 </script>
 
+{#if status !== 'live'}
+<div class={`state-banner status-banner ${status === 'offline' ? 'rail-danger' : 'rail-warning'}`} role="status">
+  <span class={`badge ${status === 'offline' ? 'danger' : 'warning'} big-badge`}>{TRANSPORT_LABELS[status] || TRANSPORT_LABELS.connecting}</span>
+  <span class="state-detail num">last reading {fmtAge(ageSec)} ago</span>
+</div>
+{/if}
+
 <section class="grid cards" aria-label="Key indicators">
-  <div class="card">
-    <div class="label">Model</div>
-    <div class="value wrap" title={engine?.model || EM_DASH}>{engine?.model || EM_DASH}</div>
-  </div>
-  <div class="card">
-    <div class="label">tok/s (live)</div>
-    <div class="value num">{liveTokS}</div>
-  </div>
   <div class="card">
     <div class="label">Requests kept</div>
     <div class="value main num">{fmtInt(snapshot ? snapshot.requests_kept : null)} <small>/ {fmtInt(totals ? totals.requests : null)} kept</small></div>
   </div>
-  <div class="card">
+  <div class="card kpi-primary">
     <div class="label">Wall time</div>
     <div class="value main num">{agg(stats?.wall_s, 'mean', 2)} s <small>mean</small></div>
     <p class="side-line num">last {newest ? fmt(newest.duration_s, 2) : EM_DASH} s</p>
   </div>
-  <div class="card">
+  <div class="card kpi-primary">
     <div class="label">Decode tok/s</div>
     <div class="value main num">{agg(stats?.decode_tok_s, 'mean', 1)} <small>mean tok/s</small></div>
     <p class="side-line num">p95 {agg(stats?.decode_tok_s, 'p95', 1)} tok/s</p>
@@ -115,32 +121,11 @@
     <div class="value main num">{agg(stats?.prompt_tok_s, 'mean', 1)} <small>mean tok/s</small></div>
     <p class="side-line num">last {newest ? fmt(newest.prefill_tok_s, 1) : EM_DASH}</p>
   </div>
-  <div class="card">
-    <div class="label">Drafts (acc/offered)</div>
-    <div class="value wrap num">{draftsView(totals)}</div>
-  </div>
-  <div class="card">
-    <div class="label">RAM available</div>
+  <div class="card memory">
+    <div class="label">Memory</div>
     <div class="value main num">{ram.available} <small>{ram.percent}</small></div>
-    <p class="side-line num">of {ram.total} total</p>
+    <p class="side-line num">process {ram.process} · engine {ram.engine}</p>
   </div>
-  <div class="card">
-    <div class="label">Server RAM (dashboard+router)</div>
-    <div class="value main num">{ram.process} <small>VmRSS</small></div>
-    <p class="side-line">router + dashboard, même process</p>
-  </div>
-  <div class="card">
-    <div class="label">Engine RAM (child)</div>
-    <div class="value main num">{ram.engine} <small>VmRSS</small></div>
-    <p class="side-line">child engine process</p>
-  </div>
-  {#if queuedValue !== null}
-    <div class="card">
-      <div class="label">Queued</div>
-      <div class="value num">{fmtInt(queuedValue)} <small>pending</small></div>
-      <p class="side-line">in flight at the router — includes the request being processed; engine queue is invisible upstream</p>
-    </div>
-  {/if}
 </section>
 
 {#if showTrace}
@@ -165,28 +150,19 @@
   <div class="card">
     <div class="wip-head">
       <h2>Work in progress</h2>
+      {#if live?.loop_guarded === true}<span class="badge warning">{LOOP_GUARD_LABEL}</span>{/if}
       {#if queuedExtra > 0}
         <div class="queue-drops" role="img" aria-label={`${fmtInt(queuedExtra)} waiting for the engine slot`}>
           {#each Array(queuedExtra) as _, i (i)}
-            <svg class="queue-drop" viewBox="-8 0 16 17" aria-hidden="true">
+            <svg class={i === 0 ? 'queue-drop' : 'queue-drop queued'} viewBox="-8 0 16 17" aria-hidden="true">
               <path d="M0 0 C5 8 8 12 8 17 A8 8 0 0 1 -8 17 C-8 12 -5 8 0 0 Z" />
             </svg>
           {/each}
         </div>
       {/if}
-      <div class="drops-control">
-        <Switch.Root
-          id="drops-switch"
-          class="drops-pill"
-          checked={dropsEnabled}
-          onCheckedChange={onDropsChange}
-          aria-labelledby="drops-label"
-        ><span class="drops-knob"></span></Switch.Root>
-        <span id="drops-label" class="text-muted">Juice drops</span>
-      </div>
     </div>
     <div class="wip-body">
-      <div class="citri-col">
+      <div class={activeCold ? 'citri-col wip-frost' : 'citri-col'}>
         <Citron
           pct={levelPct}
           ariaNow={bar.now}
@@ -194,15 +170,16 @@
           ariaValuetext={bar.valuetext}
           {phaseColor}
           {dropsActive}
+          {activeCold}
         />
         <div class="tok num">{liveTokS} <small>tok/s</small></div>
       </div>
       <div class="wip-stats">
         <div class="wip-row">
-        <div class="tok num">{liveTokS} <small>tok/s</small></div>
         <span class={`badge ${phaseVariant(live)}`}>{phaseBadge(live)}</span>
           <span class="timing num"><span>{displayedElapsed}</span><span>{timing.eta}</span></span>
         </div>
+        {#if busy}
         <div class={live?.state === 'prefill' ? 'wip-row active' : 'wip-row'}>
           <Counter
             value={live && finite(live.prompt_processed) ? live.prompt_processed : null}
@@ -223,6 +200,11 @@
           <span class="muted num">{EM_DASH}</span>
           <span class="fg-success">decode</span>
         </div>
+        {:else}
+        <div class="wip-row muted idle">
+          <span class="num">{idleLine(newest ? newest.duration_s : null)}</span>
+        </div>
+        {/if}
         <div class="wip-row muted">
           <span class="num">{contextInfo(live, engine)} context</span>
         </div>
@@ -237,8 +219,9 @@
       <div><span class="label">Cached</span><span class="value num">{tv.cached}</span></div>
       <div><span class="label">Decoded</span><span class="value num">{tv.decoded}</span></div>
       <div><span class="label">Cache usage</span><span class="value num">{tv.cacheUsage}</span></div>
+      <div><span class="label">Cold</span><span class="value num">{coldCacheTotal}</span></div>
+      <div><span class="label">Drafts</span><span class="value num">{draftsView(totals)}</span></div>
     </div>
-    <p class="side-line num">Drafts: {draftsView(totals)}</p>
     <p class="side-line num">Recent activity: stop {fc.stop} · error {fc.error} · disconnect {fc.disconnect} · rejected {fc.rejected} · engine lost {fc.engine_lost}</p>
   </div>
 </section>

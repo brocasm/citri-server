@@ -2,15 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-// Regression pin for V-1 (02-VERIFICATION.md): +page.svelte must pass the
-// reactive `drops` $state to <LiveView>, not the imported `dropsEnabled`
-// function (always truthy → drops never paused/hidden while busy, preference
-// lost on reload).
 const src = readFileSync(new URL('../src/routes/+page.svelte', import.meta.url), 'utf8');
 
-test('V-1: LiveView receives reactive drops state, not the dropsEnabled function', () => {
-  assert.match(src, /dropsEnabled=\{drops\}/);
-  assert.doesNotMatch(src, /(?<![=])\{\s*dropsEnabled\s*\}/);
+// PO (2027-01-01, correction): drops/flakes switch on engine state
+// (busy / cold-cache frost), not on a user preference — the drops
+// preference plumbing (V-1) stays gone. +page.svelte wires no drops state.
+test('no drops preference plumbing left in +page.svelte', () => {
+  assert.doesNotMatch(src, /dropsEnabled|setDrops|onDropsChange|dropsEnabled\(\)/);
+  assert.doesNotMatch(src, /DROPS_KEY/);
 });
 
 // 10-04 §E: header badge via engineStatus; single sr-only region extended

@@ -180,6 +180,18 @@ export function agg(stats, key, decimals = 1) {
   return fmt(stats[key], decimals);
 }
 
+// Stale-banner age: short seconds since the last snapshot; — when unknown.
+export function fmtAge(seconds) {
+  if (!isNum(seconds) || seconds < 0) return EM_DASH;
+  return `${Math.floor(seconds)}s`;
+}
+
+// WIP idle line: one muted row replacing the empty prefill/decode counters.
+export function idleLine(lastDurationS, ageSec = null) {
+  const last = isNum(lastDurationS) ? `${lastDurationS.toFixed(2)} s` : EM_DASH;
+  return `Idle — last run ${last}${isNum(ageSec) ? ` · ${fmtAge(ageSec)} ago` : ''}`;
+}
+
 export function timeLabel(epochSeconds) {
   if (!isNum(epochSeconds)) return EM_DASH;
   const d = new Date(epochSeconds * 1000);
@@ -375,14 +387,18 @@ export function totalsView(totals) {
   };
 }
 
+export function isColdRow(request) {
+  return !!request && isNum(request.cached_tokens) && request.cached_tokens === 0;
+}
+
+// Draft acceptance as a single value (acceptance %), matching Cold's single-value display.
 export function draftsView(totals) {
   const accepted = totals && isNum(totals.drafts_accepted) ? totals.drafts_accepted : null;
   const offered = totals && isNum(totals.drafts_offered) ? totals.drafts_offered : null;
-  const base = `${accepted === null ? EM_DASH : accepted} / ${offered === null ? EM_DASH : offered}`;
   if (offered !== null && offered > 0 && accepted !== null) {
-    return `${base} (${Math.round((100 * accepted) / offered)}%)`;
+    return `${Math.round((100 * accepted) / offered)}%`;
   }
-  return base;
+  return EM_DASH;
 }
 
 // finish_counts missing keys → 0 (the one sanctioned zero default).
@@ -425,6 +441,8 @@ export function statsRow(stat, decimals = 1) {
 
 // --- request table ----------------------------------------------------------
 
+export const LOOP_GUARD_LABEL = 'loop guarded';
+
 export function mapRequestRow(request) {
   const id = typeof request.id === 'string' ? request.id : '';
   const short = id.startsWith('chatcmpl-') ? id.slice('chatcmpl-'.length, 'chatcmpl-'.length + 12) : id.slice(0, 12);
@@ -445,7 +463,9 @@ export function mapRequestRow(request) {
     decodeTokS: fmt(request.decode_tok_s, 1),
     wall: fmt(request.duration_s, 2),
     errorClass: errorClass || EM_DASH,
-    errorText: errorClass ? `(request failed with ${errorClass})` : null
+    errorText: errorClass ? `(request failed with ${errorClass})` : null,
+    cold: isColdRow(request),
+    loopGuarded: request.loop_guarded === true
   };
 }
 

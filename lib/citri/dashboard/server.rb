@@ -1047,6 +1047,9 @@ module Citri
                     Config.set_key(conf_path, 'CITRI_BUSY_STRICT', changes[:busy_strict] ? 'true' : 'false') if changes.key?(:busy_strict)
                     Config.set_key(conf_path, 'CITRI_AUTO_SWITCH', changes[:auto_switch] ? 'true' : 'false') if changes.key?(:auto_switch)
                     Config.set_key(conf_path, 'CITRI_AUTOUP_BACKENDS', changes[:default_engine]) if changes.key?(:default_engine)
+                    Config.set_key(conf_path, 'CITRI_LOOP_GUARD_ENABLED', changes[:loop_guard_enabled] ? 'true' : 'false') if changes.key?(:loop_guard_enabled)
+                    Config.set_key(conf_path, 'CITRI_LOOP_GUARD_THRESHOLD', changes[:loop_guard_threshold].to_s) if changes.key?(:loop_guard_threshold)
+                    Config.set_key(conf_path, 'CITRI_LOOP_GUARD_SIMILARITY', changes[:loop_guard_similarity].to_s) if changes.key?(:loop_guard_similarity)
                   }
         end
         Citri::Router::Server.new(catalog: catalog, supervisor: supervisor, dashboard: dashboard,
@@ -1055,7 +1058,10 @@ module Citri
                                    busy_strict: conf.fetch('CITRI_BUSY_STRICT', 'false').to_s == 'true',
                                     auto_switch: Config.truthy?(conf.fetch('CITRI_AUTO_SWITCH', '')),
                                     default_engine: default_engine,
-                                    settings_persist: persist)
+                                    settings_persist: persist,
+                                    loop_guard_enabled: Config.truthy?(conf.fetch('CITRI_LOOP_GUARD_ENABLED', 'true')),
+                                    loop_guard_threshold: conf.fetch('CITRI_LOOP_GUARD_THRESHOLD', '15').to_i,
+                                    loop_guard_similarity: conf.fetch('CITRI_LOOP_GUARD_SIMILARITY', '0.9').to_f)
       end
 
       # Runner adapter (Phase 5, W2-T4; W3-T2): the daemon keeps its protocol

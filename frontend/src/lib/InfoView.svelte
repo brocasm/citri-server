@@ -1,4 +1,5 @@
 <script>
+  import { focusConfirm, confirmEscape } from '#lib/confirm.js';
   import {
     EM_DASH, backendsView, hasUpdates, infoValue, updateBadge,
     updateStepLabel, updatePhaseLabel, fmtUptime, timeLabel
@@ -24,7 +25,33 @@
   const updateBlock = $derived(controls && controls.data ? controls.data.update : null);
   const journal = $derived(Array.isArray(updateBlock?.journal) ? updateBlock.journal : []);
   const logTail = $derived(typeof updateBlock?.log_tail === 'string' ? updateBlock.log_tail : '');
+
+  function cancelConfirm() {
+    confirming = false;
+  }
+
+  // ARIA tabs keyboard pattern for the Backends picker: roving tabindex on
+  // the triggers plus Arrow/Home/End on the tablist container (selection
+  // follows focus; no separate activation step for a picker).
+  function onTablistKeydown(event) {
+    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const names = rows.map((r) => r.name);
+    if (names.length === 0) return;
+    const idx = Math.max(0, names.indexOf(selectedName));
+    const next =
+      event.key === 'ArrowRight' ? (idx + 1) % names.length :
+      event.key === 'ArrowLeft' ? (idx - 1 + names.length) % names.length :
+      event.key === 'Home' ? 0 : names.length - 1;
+    picked = names[next];
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.backends-card [role="tab"][aria-selected="true"]');
+      if (el) el.focus();
+    });
+  }
 </script>
+
+<svelte:window onkeydown={(event) => confirmEscape(event, cancelConfirm)} />
 
 <section class="grid cards" aria-label="Info">
   <div class="card">
@@ -56,9 +83,10 @@
     {#if rows.length === 0}
       <p class="empty">No backends reported.</p>
     {:else}
-      <div class="tabs" role="tablist" aria-label="Backends">
+      <div class="tabs" role="tablist" aria-label="Backends" onkeydown={onTablistKeydown}>
         {#each rows as row (row.name)}
           <button type="button" role="tab" aria-selected={row.name === selectedName ? 'true' : 'false'}
+                  tabindex={row.name === selectedName ? 0 : -1}
                   onclick={() => { picked = row.name; }}>{row.name}</button>
         {/each}
       </div>
@@ -88,7 +116,7 @@
   <div class="card update-card">
     <div class="label">Update</div>
     <button type="button" class="btn success" disabled={!canUpdate}
-            onclick={() => { confirming = true; }}>Update</button>
+            onclick={() => { confirming = true; focusConfirm('info-update-confirm-go'); }}>Update</button>
     {#if confirming}
       <div class="inline-confirm" role="alertdialog" aria-labelledby="info-update-confirm-title">
         <p id="info-update-confirm-title">Install available updates for the dashboard, core and backends, then restart the service? Active requests may be interrupted.</p>

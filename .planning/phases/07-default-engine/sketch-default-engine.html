@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sketch — Phase 7 Settings: Default engine</title>
+<style>
+  /* Palette verbatim from frontend/src/app.css (dark is the default). */
+  html[data-theme="dark"] {
+    --bg: #071426; --card: #0D213D; --fg: #EAF3FF; --muted: #A6BED8;
+    --border: #2C4C73; --grid: rgba(98, 200, 255, 0.09);
+    --info: #62C8FF; --success: #4CE0B3; --danger: #FF7A9C;
+    --warning: #FFC857; --juice: #FFD447;
+    color-scheme: dark;
+  }
+  html[data-theme="light"] {
+    --bg: #E8F0F8; --card: #F5F9FD; --fg: #0C2340; --muted: #455F7E;
+    --border: #A9C2DC; --grid: rgba(11, 95, 165, 0.11);
+    --info: #0B5FA5; --success: #0B7556; --danger: #B31F4B;
+    --warning: #8A5400; --juice: #C78A00;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background-color: var(--bg);
+    color: var(--fg);
+    background-image:
+      linear-gradient(to right, var(--grid) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+    background-size: 24px 24px;
+    font: 13px/1.5 ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  }
+  main { max-width: 720px; margin: 24px auto; padding: 0 20px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--info);
+    border-radius: 2px;
+    padding: 14px;
+  }
+
+  .settings-section {
+    padding: 12px 14px; border: 1px solid var(--border);
+    border-left: 4px solid var(--info); background: var(--card); border-radius: 2px;
+  }
+  .settings-section h2 {
+    margin: 0; font-size: 12px; text-transform: uppercase;
+    letter-spacing: 0.1em; color: var(--muted);
+  }
+
+  .drops-control { display: flex; align-items: center; gap: 8px; font-size: 10px; }
+  .drops-pill {
+    position: relative; width: 36px; height: 20px; flex-shrink: 0;
+    border-radius: 999px; border: 1px solid var(--border);
+    background: var(--border); cursor: pointer; padding: 0;
+    appearance: none;
+  }
+  .drops-pill::after { content: ''; position: absolute; inset: -4px; }
+  .drops-pill[aria-checked="true"] { background: var(--info); border-color: var(--info); }
+  .drops-knob {
+    position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+    border-radius: 999px; background: var(--card);
+  }
+  .drops-pill[aria-checked="true"] .drops-knob { transform: translateX(16px); }
+  .text-muted { color: var(--muted); }
+
+  .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .controls label { color: var(--muted); font-size: 11px; display: flex; gap: 6px; align-items: center; }
+  .controls select {
+    font: inherit; font-size: 11px; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 2px; padding: 3px 6px; min-height: 24px;
+  }
+  .side-line { color: var(--muted); font-size: 11px; margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <section class="card">
+    <section class="settings-section" aria-label="Settings" aria-busy="false">
+      <h2>Settings</h2>
+
+      <div class="drops-control" style="margin-top:8px;">
+        <button type="button" id="settings-busy-strict" class="drops-pill" role="switch" aria-checked="false" aria-labelledby="settings-busy-strict-label"><span class="drops-knob"></span></button>
+        <span id="settings-busy-strict-label" class="text-muted">Strict mode — refuse cross-model requests (409)</span>
+      </div>
+
+      <div class="drops-control" style="margin-top:8px;">
+        <button type="button" id="settings-auto-switch" class="drops-pill" role="switch" aria-checked="false" aria-labelledby="settings-auto-switch-label"><span class="drops-knob"></span></button>
+        <span id="settings-auto-switch-label" class="text-muted">Auto-switch — load the requested engine on demand</span>
+      </div>
+
+      <div class="controls" style="margin-top:8px; margin-bottom:0;">
+        <label for="settings-default-engine">Default engine
+          <select id="settings-default-engine" aria-describedby="settings-default-engine-hint">
+            <option value="">None</option>
+            <option value="mock">mock</option>
+            <option value="muse">muse</option>
+            <option value="qwen4">qwen4</option>
+            <!-- ghost: stored value absent from the runtime catalog, disabled -->
+            <option value="legacy7" selected disabled>legacy7 (not installed)</option>
+          </select>
+        </label>
+      </div>
+      <p class="side-line" id="settings-default-engine-hint">Default engine — starts when citri-server next boots; not applied now. Saving replaces any multi-entry autostart list (e.g. from install --autoup). Use Engine unit + Switch to change the running engine immediately. Engines outside the two Engine unit controls (e.g. mock) start at boot but cannot be started or stopped from here.</p>
+
+      <!-- error state example (shown on a refused/failed PUT; select keeps server value) -->
+      <p class="side-line" role="alert">settings default_engine failed: invalid_settings</p>
+
+      <p class="side-line">Toggles apply immediately; the default engine applies at the next citri-server start. All are persisted to the server conf.</p>
+    </section>
+  </section>
+</main>
+</body>
+</html>

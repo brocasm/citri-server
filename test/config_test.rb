@@ -107,6 +107,22 @@ class ConfigReaderTest < Minitest::Test
 
   # A Phase-4 conf WITHOUT the optional keys loads: each yields '' (consumers
   # treat empty as absent; booleans are parsed at the consumer via truthy?).
+  def test_load_accepts_optional_loop_guard_keys
+    conf = write_conf(full_conf + <<~CONF)
+      CITRI_LOOP_GUARD_ENABLED='false'
+      CITRI_LOOP_GUARD_THRESHOLD='42'
+      CITRI_LOOP_GUARD_SIMILARITY='0.95'
+    CONF
+    values = Citri::Dashboard::Config.load(conf)
+
+    assert_equal 'false', values['CITRI_LOOP_GUARD_ENABLED']
+    assert_equal '42', values['CITRI_LOOP_GUARD_THRESHOLD']
+    assert_equal '0.95', values['CITRI_LOOP_GUARD_SIMILARITY']
+    %w[CITRI_LOOP_GUARD_ENABLED CITRI_LOOP_GUARD_THRESHOLD CITRI_LOOP_GUARD_SIMILARITY].each do |key|
+      assert_includes Citri::Dashboard::Config::OPTIONAL, key
+    end
+  end
+
   def test_phase4_conf_without_optional_keys_loads_and_yields_empty_strings
     conf = write_conf(full_conf)
     values = Citri::Dashboard::Config.load(conf)
@@ -338,6 +354,19 @@ class ConfigReaderTest < Minitest::Test
     assert_equal last_key_at + 1, inserted_at, 'inserted right after the last key line'
     assert_equal "CITRI_AUTO_SWITCH='true'", lines.fetch(inserted_at).chomp
     assert_equal 'true', Citri::Dashboard::Config.load(conf)['CITRI_AUTO_SWITCH']
+  end
+
+  def test_set_key_writes_and_replaces_loop_guard_keys
+    conf = write_conf(full_conf + "CITRI_LOOP_GUARD_THRESHOLD='15'\n")
+
+    Citri::Dashboard::Config.set_key(conf, 'CITRI_LOOP_GUARD_ENABLED', 'false')
+    Citri::Dashboard::Config.set_key(conf, 'CITRI_LOOP_GUARD_THRESHOLD', '42')
+    Citri::Dashboard::Config.set_key(conf, 'CITRI_LOOP_GUARD_SIMILARITY', '0.95')
+
+    values = Citri::Dashboard::Config.load(conf)
+    assert_equal 'false', values['CITRI_LOOP_GUARD_ENABLED']
+    assert_equal '42', values['CITRI_LOOP_GUARD_THRESHOLD']
+    assert_equal '0.95', values['CITRI_LOOP_GUARD_SIMILARITY']
   end
 
   def test_set_key_refuses_cleanly_when_the_conf_cannot_be_written

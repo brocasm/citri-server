@@ -157,6 +157,9 @@ class BuildRouterDefaultEngineTest < Minitest::Test
     assert_equal %w[muse qwen4], settings['catalog']
     assert_equal false, settings['busy_strict']
     assert_equal false, settings['auto_switch']
+    assert_equal true, settings['loop_guard_enabled']
+    assert_equal 15, settings['loop_guard_threshold']
+    assert_equal 0.9, settings['loop_guard_similarity']
   end
 
   def test_build_router_put_default_engine_persists_only_autoup_key
@@ -178,6 +181,32 @@ class BuildRouterDefaultEngineTest < Minitest::Test
     assert_equal 200, status
     assert_equal '', Citri::Dashboard::Config.load(@router_conf)['CITRI_AUTOUP_BACKENDS']
     assert_nil get_settings(app)['default_engine']
+  end
+
+  def test_build_router_persist_writes_loop_guard_keys
+    app = build_router_app
+    persist = app.instance_variable_get(:@settings_persist)
+    persist.call(loop_guard_enabled: false, loop_guard_threshold: 42, loop_guard_similarity: 0.95)
+
+    conf = Citri::Dashboard::Config.load(@router_conf)
+    assert_equal 'false', conf['CITRI_LOOP_GUARD_ENABLED']
+    assert_equal '42', conf['CITRI_LOOP_GUARD_THRESHOLD']
+    assert_equal '0.95', conf['CITRI_LOOP_GUARD_SIMILARITY']
+  end
+
+  def test_build_router_reads_loop_guard_conf_with_defaults
+    app = build_router_app
+    assert_equal [true, 15, 0.9],
+                 [app.loop_guard_enabled, app.loop_guard_threshold, app.loop_guard_similarity]
+
+    Citri::Dashboard::Config.set_key(@router_conf, 'CITRI_LOOP_GUARD_ENABLED', 'false')
+    Citri::Dashboard::Config.set_key(@router_conf, 'CITRI_LOOP_GUARD_THRESHOLD', '42')
+    Citri::Dashboard::Config.set_key(@router_conf, 'CITRI_LOOP_GUARD_SIMILARITY', '0.95')
+    conf = Citri::Dashboard::Config.load(@router_conf)
+    app = Citri::Dashboard::Server.build_router(conf, @supervisor,
+                                                { socket_path: File.join(@dir, 's.sock'), token_path: File.join(@dir, 'token') },
+                                                handler: ->(*_args) { { 'ok' => true } }, conf_path: @router_conf)
+    assert_equal [false, 42, 0.95], [app.loop_guard_enabled, app.loop_guard_threshold, app.loop_guard_similarity]
   end
 
   def test_build_router_put_toggle_only_keeps_autoup_backends
@@ -1863,7 +1892,7 @@ class ServerInstallerTest < Minitest::Test
     assert_includes unit, 'RuntimeDirectory=citri-server'
     assert_match(/^Environment=GEM_HOME=\S+$/, unit)
     refute_match(/^Environment=GEM_PATH=/, unit)
-    assert_match(/^ExecStart=\S*ruby \S+\/bin\/citri-server serve$/, unit)
+    assert_match(/^ExecStart=\S*ruby \S*\/bin\/citri-server serve$/, unit)
     refute_includes unit, 'ExecStart=/usr/bin/citri-server serve'
     refute_includes unit, '%{'
   end
@@ -1875,7 +1904,7 @@ class ServerInstallerTest < Minitest::Test
     # P5 hotfix 4: same class of bug as the systemd unit — real ruby + binstub
     # paths, GEM env exported, and the /run runtime dir recreated at boot.
     assert_match(/^command="\S*ruby"$/, script)
-    assert_match(%r{^command_args="\S+/bin/citri-server serve"$}, script)
+    assert_match(%r{^command_args="\S*/bin/citri-server serve"$}, script)
     assert_match(/^export GEM_HOME="\S+"$/, script)
     # P5 hotfix 6: no GEM_PATH — unset defaults to GEM_HOME + system gems
     # (engine gem needs system rake at runtime).

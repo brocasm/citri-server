@@ -3,7 +3,7 @@
   import { Tabs } from 'bits-ui';
   import { createLive } from '#lib/live.svelte.js';
   import { createControls } from '#lib/controls.svelte.js';
-  import { currentTheme, setTheme, dropsEnabled, setDrops } from '#lib/prefs.js';
+  import { currentTheme, setTheme } from '#lib/prefs.js';
   import { EM_DASH, TRANSPORT_LABELS, engineStatus, phaseLabel, timeLabel } from '#lib/derive.js';
   import LiveView from '#lib/LiveView.svelte';
   import RequestsView from '#lib/RequestsView.svelte';
@@ -27,11 +27,9 @@
 
   let tab = $state('live');
   let theme = $state('dark');
-  let drops = $state(true);
 
   onMount(() => {
     theme = currentTheme();
-    drops = dropsEnabled();
     live.start();
     controls.start();
     return () => {
@@ -44,13 +42,10 @@
     theme = setTheme(theme === 'dark' ? 'light' : 'dark');
   }
 
-  function onDropsChange(next) {
-    drops = setDrops(next);
-  }
-
   const transportLabel = $derived(TRANSPORT_LABELS[live.status] || TRANSPORT_LABELS.connecting);
   const badgeVariant = $derived(BADGE_VARIANT[live.status] || 'secondary');
   const engineState = $derived(engineStatus(live.snapshot));
+  const modelLabel = $derived(live.snapshot?.engine?.model || EM_DASH);
   const footerText = $derived(FOOTER_TEXT[live.status] || FOOTER_TEXT.connecting);
   const updatedLabel = $derived(live.updatedAt === null ? EM_DASH : timeLabel(live.updatedAt / 1000));
   const phaseAnnouncement = $derived.by(() => {
@@ -63,6 +58,8 @@
   const engineAnnouncement = $derived(engineState.active ? `, ${engineState.label}` : '');
 </script>
 
+<svelte:head><title>Citri — Dashboard</title></svelte:head>
+
 <main>
   <header class="head">
     <div>
@@ -72,9 +69,11 @@
     <button type="button" class="ui-btn" aria-label="Toggle light/dark theme" onclick={toggleTheme}>
       Theme
     </button>
+    <a class="ui-btn" href="/monitor/settings" aria-label="Open settings">Settings</a>
     <div class="head-badges">
       <span class={`badge ${badgeVariant}`}>{transportLabel}</span>
       <span class={`badge ${engineState.variant}`}>{engineState.label}</span>
+      <span class="badge secondary">Model: {modelLabel}</span>
     </div>
   </header>
 
@@ -97,8 +96,6 @@
           snapshot={live.snapshot}
           status={live.status}
           intervalMs={live.intervalMs}
-          dropsEnabled={drops}
-          onDropsChange={onDropsChange}
           queued={controls.data ? controls.data.queued : null}
         />
       </Tabs.Content>

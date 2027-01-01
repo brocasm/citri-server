@@ -16,7 +16,7 @@ test('WIP header shows one lemon drop per waiting request instead of "in flight"
   assert.match(head, /role="img"/);
   assert.match(head, /aria-label=\{`\$\{fmtInt\(queuedExtra\)\} waiting for the engine slot`\}/);
   assert.match(head, /\{#each Array\(queuedExtra\) as _, i \(i\)\}/);
-  assert.match(head, /class="queue-drop"/);
+  assert.match(head, /class=\{i === 0 \? 'queue-drop' : 'queue-drop queued'\}/);
   assert.match(appCss, /\.queue-drops\s*\{/);
   assert.match(appCss, /\.queue-drop\s*\{/);
 });

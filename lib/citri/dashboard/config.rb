@@ -28,7 +28,9 @@ module Citri
       # server.conf, the token and the config_*.ru backend templates; empty or
       # absent = default_dir (~/.config/citri-server). Appended LAST so the
       # generated-file order of the earlier keys does not churn.
-      OPTIONAL = %w[CITRI_AUTOUP_BACKENDS CITRI_API_KEY CITRI_BUSY_STRICT CITRI_AUTO_SWITCH CITRI_PORT CITRI_CONFIG_DIR CITRI_VRAM_MAX_USED_MB CITRI_VRAM_WAIT].freeze
+      # Phase 12: CITRI_LOOP_GUARD_* — router loop-guard settings (defaults
+      # applied by the consumer: enabled, threshold 15, similarity 0.9).
+      OPTIONAL = %w[CITRI_AUTOUP_BACKENDS CITRI_API_KEY CITRI_BUSY_STRICT CITRI_AUTO_SWITCH CITRI_PORT CITRI_CONFIG_DIR CITRI_VRAM_MAX_USED_MB CITRI_VRAM_WAIT CITRI_LOOP_GUARD_ENABLED CITRI_LOOP_GUARD_THRESHOLD CITRI_LOOP_GUARD_SIMILARITY].freeze
       OPTIONAL_KEYS = OPTIONAL
 
       class Error < StandardError; end

@@ -59,6 +59,9 @@ html[data-theme="light"] {
     gap: 20px;
   }
   .num { font-variant-numeric: tabular-nums; }
+  /* Themed browser surface: selection carries the signal color at low
+     opacity so selected readouts stay legible in both themes. */
+  ::selection { background: color-mix(in srgb, var(--info) 30%, transparent); }
   .dimmed { opacity: 0.7; }
   :focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
   .sr-only {
@@ -91,7 +94,8 @@ html[data-theme="light"] {
 
   /* Header panel: 4px --info left rail. */
   .head {
-    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    display: flex; align-items: flex-start; justify-content: space-between;
+    flex-wrap: wrap; gap: 12px;
     border: 1px solid var(--border); border-left: 4px solid var(--info);
     background: var(--card); padding: 14px 16px;
   }
@@ -129,15 +133,16 @@ html[data-theme="light"] {
   }
   .tabs [role="tab"][aria-selected="true"]:hover { color: var(--badge-info-text); }
 
-  /* Buttons (theme toggle). */
-  button.ui-btn {
+  /* Buttons (theme toggle, settings link): element-agnostic so the
+     header's <a> carries the same treatment as <button>. */
+  .ui-btn {
     appearance: none; background: var(--card); color: var(--fg);
     border: 1px solid var(--border); border-radius: 2px;
     font: inherit; font-size: 11px; text-transform: uppercase;
     letter-spacing: 0.1em; padding: 4px 12px; min-height: 24px; min-width: 24px;
-    cursor: pointer;
+    cursor: pointer; text-decoration: none; display: inline-block;
   }
-  button.ui-btn:hover { border-color: var(--info); }
+  .ui-btn:hover { border-color: var(--info); }
 
   /* Footer. */
   .foot {
@@ -189,6 +194,38 @@ html[data-theme="light"] {
     width: 10px; height: 12px;
     fill: var(--juice); stroke: var(--citron-peel, var(--juice)); stroke-width: 1;
   }
+  .queue-drop.queued {
+    fill: var(--muted); stroke: var(--muted); opacity: 0.55;
+  }
+  /* Cold-prefill frost, scoped to the citron enclosure only (PO: the
+     whole-card blur made the WIP card illegible). Crystalline facets + edge
+     frost creeping inward + slow sheen sweep + frosted rim over the well.
+     The sheen is frozen off-canvas by the global prefers-reduced-motion rule. */
+  .citri-col.wip-frost {
+    position: relative; overflow: hidden;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 30%, transparent),
+                inset 0 0 26px color-mix(in srgb, var(--info) 10%, transparent);
+  }
+  .citri-col.wip-frost::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    background:
+      conic-gradient(from 200deg at 16% 12%,
+        transparent 0deg 36deg, color-mix(in srgb, var(--info) 13%, transparent) 36deg 62deg,
+        transparent 62deg 128deg, color-mix(in srgb, var(--info) 7%, transparent) 128deg 148deg, transparent 148deg),
+      conic-gradient(from 20deg at 84% 86%,
+        transparent 0deg 54deg, color-mix(in srgb, var(--info) 10%, transparent) 54deg 84deg,
+        transparent 84deg 170deg, color-mix(in srgb, var(--info) 6%, transparent) 170deg 196deg, transparent 196deg),
+      radial-gradient(130% 100% at 50% 50%,
+        transparent 52%, color-mix(in srgb, var(--info) 5%, transparent) 68%, color-mix(in srgb, var(--info) 16%, transparent) 100%),
+      linear-gradient(115deg, transparent 38%, color-mix(in srgb, var(--info) 22%, transparent) 46%, color-mix(in srgb, var(--info) 9%, transparent) 52%, transparent 60%);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 300% 100%;
+    background-position: 0 0, 0 0, 0 0, 0 0;
+    animation: frost-sheen 5.5s linear infinite;
+  }
+  @keyframes frost-sheen {
+    from { background-position: 0 0, 0 0, 0 0, 0 0; }
+    to { background-position: 0 0, 0 0, 0 0, 100% 0; }
+  }
   .wip-body { display: flex; gap: 16px; align-items: stretch; }
   .citri-col {
     flex: 0 0 190px; display: flex; flex-direction: column; align-items: center;
@@ -206,6 +243,8 @@ html[data-theme="light"] {
     font-size: 13px;
   }
   .wip-row.active { border-color: var(--info); }
+  /* Impeccable P2: idle collapses the empty prefill/decode rows into one line. */
+  .wip-row.idle { border-style: dashed; }
   .wip-row .muted { margin-left: auto; font-size: 11px; }
   .wip-row .timing { margin-left: auto; display: flex; gap: 10px; font-size: 11px; }
   .tok small { font-size: 11px; font-weight: 400; color: var(--muted); }
@@ -217,6 +256,8 @@ html[data-theme="light"] {
   .cum-grid > div { display: flex; flex-direction: column; }
   .cum-grid .value { font-size: 15px; }
   .side-line { color: var(--muted); font-size: 11px; margin: 10px 0 0; }
+  /* Impeccable P1: first-rank KPIs keep .value.main but add the 4px --info rail. */
+  .card.kpi-primary { background: var(--card); border-left: 4px solid var(--info); }
   .finish-line { margin-top: 12px; }
   .finish-line .log-counts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
   .log-counts { color: var(--muted); font-size: 10px; }
@@ -234,6 +275,7 @@ html[data-theme="light"] {
   thead th { color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; font-size: 10px; }
   .right { text-align: right; }
   .row-error { color: var(--danger); }
+  .row-cold { background: color-mix(in srgb, var(--info) 12%, transparent); }
   .err-class { color: var(--danger); font-weight: 600; }
   .empty { color: var(--muted); font-size: 11px; padding: 12px 0; margin: 0; }
 
@@ -262,6 +304,9 @@ html[data-theme="light"] {
   }
   .state-banner .state-detail { flex: 1; min-width: 220px; font-size: 12px; }
   .state-banner .state-detail small { display: block; color: var(--muted); font-size: 11px; }
+  /* Impeccable P1: transport-status banner rails (warning polling/stale, danger offline). */
+  .state-banner.rail-warning { border-left: 4px solid var(--warning); }
+  .state-banner.rail-danger { border-left: 4px solid var(--danger); }
   /* Inline confirm panel: mirrors the .head 4px left-rail treatment in danger */
   .inline-confirm {
     margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border);

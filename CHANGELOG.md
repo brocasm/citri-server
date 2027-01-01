@@ -21,6 +21,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `warn`-logged in engine logs (message carries prompt_tokens/context_size).
 
 ### Added
+- Dashboard settings page at `/monitor/settings` with server-side persistence
+  of the live settings (no browser storage).
+- Router loop guard (ingress/egress): repeated similar prompts are annotated,
+  repeated engine responses are stopped, and guarded live/request rows are
+  tagged `loop_guarded` with a `loop guarded` badge in Requests and WIP.
+- Loop-guard settings `CITRI_LOOP_GUARD_ENABLED`,
+  `CITRI_LOOP_GUARD_THRESHOLD`, and `CITRI_LOOP_GUARD_SIMILARITY`, exposed
+  and updated through `/control/settings`.
+
+### Changed
+- Live view: removed the redundant Model, live tok/s, and Queued KPI cards;
+  model now appears in the header next to a Settings link.
+- WIP queue drops are muted except the first, and the WIP card frosts over
+  when a cold-cache prefill is active.
+- Requests rows show a ❄ marker for cold-cache (zero cached tokens) rows.
+- The Live view shows one cumulative `Cold: N` count. The `/metrics` snapshot
+  exposes it as `totals.cold_cache_total`; it accumulates since recorder boot
+  and only counts requests with an explicitly observed zero cache measurement.
+
+### Added
+- HF25 Recorder `engine_lost`: closing the engine child with a request still
+  in flight now appends a visible `finish: 'engine_lost'` history entry
+  (zero usage, never fabricated) instead of dropping the request silently.
+- HF25 metrics/serving correlation: `/metrics` and `/control/status` expose
+  `metrics_backend` + `metrics_backend_mismatch` (metrics relayed from a
+  backend other than the mounted engine); the Live view notes the mismatch.
+- HF25 reject logging (citri-core): 400 `ArgumentError` rejections are now
+  `warn`-logged in engine logs (message carries prompt_tokens/context_size).
+
+### Added
 - Oracomputing Muse-Glimmer-1.5-30B-Ora (3.1bpw) backend: `examples/config_ora.ru`
   resolves the model, DFlash-2 drafter and INT4 vision projector through
   `Citri::HFCache` (download + resume on first start); discoverable as backend

@@ -50,8 +50,8 @@ test('app.css carries the Variant B control classes, no new palette tokens', () 
   }
 });
 
-test('LiveView RAM cards renamed (HF16 P2: Server RAM replaces Engine process RAM)', () => {
-  assert.match(liveView, /Server RAM \(dashboard\+router\)/);
+test('LiveView RAM cards merged into one Memory card (impeccable P1)', () => {
+  assert.match(liveView, /class="label">Memory</);
   assert.doesNotMatch(liveView, /Engine process RAM/);
   assert.doesNotMatch(liveView, /Server \+ Dashboard RAM/);
 });
@@ -60,23 +60,22 @@ test('LiveView RAM cards renamed (HF16 P2: Server RAM replaces Engine process RA
 test('HF16 P1: multi-value cards use .value.main with <small> and side-line', () => {
   assert.match(liveView, /class="value main num"/);
   const mains = [...liveView.matchAll(/class="value main num">([^<]+?)<small>([^<]+)<\/small>/g)];
-  assert.ok(mains.length >= 5, `expected >= 5 main-value cards, got ${mains.length}`);
+  assert.ok(mains.length >= 4, `expected >= 4 main-value cards, got ${mains.length}`);
   // Secondary values render in .side-line (11px muted, existing class).
   assert.match(liveView, /class="side-line num"/);
   const sideLines = [...liveView.matchAll(/class="side-line num">([^<]+)<\/p>/g)].map((m) => m[1]);
   assert.ok(sideLines.some((s) => /last/.test(s)), 'Wall time secondary line shows last');
   assert.ok(sideLines.some((s) => /p95/.test(s)), 'Decode secondary line shows p95');
-  assert.ok(sideLines.some((s) => /total/.test(s)), 'RAM available secondary line shows total');
+  assert.ok(sideLines.some((s) => /process/.test(s)), 'Memory secondary line shows process');
   assert.ok(appCss.includes('.card .value.main'), 'app.css must define .card .value.main');
 });
 
-// --- HF16 Option B: two RAM cards (server + engine child) -------------------
-test('HF16 Option B: two RAM cards — Server RAM and Engine RAM (child)', () => {
-  assert.match(liveView, /Server RAM \(dashboard\+router\)/);
-  assert.match(liveView, /Engine RAM \(child\)/);
-  // Engine card reads ram.engine (snapshot.system.engine_rss_kb); fallback EM_DASH.
+// --- Impeccable P1: three RAM cards merged into one Memory card --------------
+test('Impeccable P1: Memory card keeps available + process + engine sub-values', () => {
+  // Reads ram.engine (snapshot.system.engine_rss_kb); fallback EM_DASH.
   assert.match(liveView, /\{ram\.engine\}/);
-  assert.match(liveView, /VmRSS/);
+  assert.match(liveView, /\{ram\.process\}/);
+  assert.match(liveView, /\{ram\.available\}/);
 });
 
 test('ControlsView: daemon down disables all action buttons (E-16)', () => {

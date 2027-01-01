@@ -88,6 +88,7 @@ class MiddlewareTest < Minitest::Test
     assert_equal 0, data['requests_kept']
     assert_equal TOTALS_KEYS.map(&:to_sym).sort, data['totals'].keys.map(&:to_sym).sort
     assert_equal 0, data['totals']['requests']
+    assert_equal 0, data['totals']['cold_cache_total']
     stats = data['stats']
     assert_equal %w[decode_tok_s prompt_tok_s wall_s].sort, stats.keys.sort
     %w[decode_tok_s prompt_tok_s wall_s].each do |key|
@@ -216,6 +217,13 @@ class MiddlewareTest < Minitest::Test
     empty_body(body)
 
     assert_equal 404, @middleware.call(env_for('/monitor/nope.js'))[0]
+    assert_equal 404, @middleware.call(env_for('/monitor/nope'))[0]
+
+    File.write(File.join(@build_root, 'settings.html'), '<!doctype html><title>Settings</title>')
+    status, headers, body = @middleware.call(env_for('/monitor/settings'))
+    assert_equal 200, status
+    assert_equal 'text/html; charset=utf-8', headers['content-type']
+    assert_includes read_body(body), '<title>Settings</title>'
 
     status, headers, _body = @middleware.call(env_for('/monitor', method: 'POST'))
     assert_equal 405, status
