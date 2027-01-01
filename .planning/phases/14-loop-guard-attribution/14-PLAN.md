@@ -6,11 +6,7 @@ wave: 1
 depends_on: []
 files_modified:
   - lib/citri/router/loop_guard.rb
-  - lib/citri/router.rb
   - test/router_loop_guard_test.rb
-  - test/router_test.rb
-  - docs/ARCHITECTURE.md
-  - CHANGELOG.md
 autonomous: true
 requirements: [R-63, R-64, R-65]
 ---
@@ -24,6 +20,12 @@ Sources of truth: `14-CONTEXT.md`, `AGENTS.md`, current source at HEAD.
 This plan writes **no production code itself**. It locks the exact file-level
 changes, behavior contracts, RED/GREEN tests and commands so an execution child
 can implement without asking questions.
+
+Frontmatter `files_modified` is narrowed to Task 14-01's scope fence only; it
+does not authorize edits outside that task. Task 14-02 and Task 14-03 are
+authorized only for the per-task `files_modified` fences listed in their own
+sections below (`lib/citri/router.rb` + `test/router_test.rb` for 14-02;
+`docs/ARCHITECTURE.md` + `CHANGELOG.md` for 14-03).
 
 ## Requirements traceability
 
@@ -257,7 +259,7 @@ docker run --rm \
 - **id**: 14-01
 - **type**: tdd
 - **requirements**: R-64, R-63 (parsing part), R-65 (fragmented tests)
-- **files** (scope fence): `lib/citri/router/loop_guard.rb`,
+- **files_modified** (scope fence): `lib/citri/router/loop_guard.rb`,
   `test/router_loop_guard_test.rb`
 
 **RED (tests first, in `test/router_loop_guard_test.rb`):**
@@ -282,9 +284,13 @@ Add:
      `frame = "data: #{JSON.generate(choices: [{ delta: { content: sequence } }])}\n\n"`;
      split halves. After 3 full fragmented frames continue; on the 4th frame
      the completing half returns `:stop`.
-   - Contract lock for reassembled text content (old code tokenizes JSON
-     fragments; if old code does not trip, this test is still required GREEN
-     coverage and must pass after the carry buffer).
+   - **RED status: conditional / characterization.** On unmodified code the
+     4th-frame `:stop` may or may not fire accidentally depending on how the
+     JSON fragments align into token windows. Treat this test as a
+     characterization/contract lock (Phase 13 precedent: 13-04/13-05/13-07
+     reclassified when RED was not observable); it is NOT a mandatory RED
+     signal. Record the observed pre-change result honestly (fail or pass) in
+     the RED-evidence notes and require GREEN after the carry buffer.
 4. `test_egress_finish_flushes_incomplete_trailing_fragment_at_stream_end`:
    - `egress`; `sequence` as above; `3.times { assert_equal :continue,
      egress.feed(sequence + ' ') }` (72 tokens); `assert_equal :continue,
@@ -331,6 +337,12 @@ Add:
      residual non-empty and (`!stripped.start_with?('{', '[')` or
      `JSON.parse(stripped)` succeeds) move residual into units and clear
      `@carry`; otherwise leave it buffered.
+   - **Do not "fix" eager plain-text processing.** If a write boundary falls
+     inside the `'data: '` prefix (e.g. residual `"da"`), after the failed
+     prefix strip it does not look like JSON and is processed eagerly as plain
+     text instead of held. That matches the locked contract ("plain text
+     processed eagerly"); add a short code comment stating this so a later
+     reader does not change it to hold plain text.
    - For each unit call `extract(unit)`, feed tools first (append, trim
      `TOOL_WINDOW`, `return stop if consecutive_tools >= TOOL_REPS`), then
      tokens (`text.scan(/\w+/)`, append, trim `TEXT_WINDOW * TEXT_REPS`,
@@ -370,9 +382,25 @@ after implementation (GREEN: 0 failures). Do not change constants.
 - **type**: tdd
 - **requirements**: R-63, R-65, R-64 (stream-end wiring)
 - **depends_on**: 14-01
-- **files** (scope fence): `lib/citri/router.rb`, `test/router_test.rb`
+- **files_modified** (scope fence): `lib/citri/router.rb`, `test/router_test.rb`
 
 **RED (tests first, in `test/router_test.rb`):**
+
+`/control/status` requires a `server_handler:` bridge; without it the route
+returns `503 { 'error' => 'control unavailable' }` (`lib/citri/router.rb:130`)
+and `loop_guard` is absent (`router.rb:146` merges it only when the reply is a
+Hash). Every test below that calls `GET /control/status` (tests 2, 3, 5) MUST
+build its server with the same bridge-lambda pattern used by the existing
+`test_control_status_egress_state_reflects_a_real_forwarded_stream_stop`
+(`test/router_test.rb:1289-1299`):
+
+```ruby
+bridge = ->(_action, _backend, _confirm) do
+  { ok: true, action: 'status',
+    backends: [{ 'backend' => 'muse', 'unit' => 'citri-muse.service', 'state' => 'active', 'active' => true }] }
+end
+# ... build_server(supervisor: supervisor, server_handler: bridge, forwarder: forwarder, ...)
+```
 
 Add a test-local path-aware forwarder class next to `FakeForwarder` (completions
 and `/metrics` need different canned responses on one server instance):
@@ -427,6 +455,9 @@ Add tests:
      (no `id`); `/metrics` returns `live: { id: 'chatcmpl-live-b', busy: true }`,
      `requests: [{ id: 'chatcmpl-live-b' }]`.
    - Threshold 2; send same prompt twice (second guarded, no response id);
+     build the server with `server_handler: bridge` (status bridge lambda as
+     above, same pattern as
+     `test_control_status_egress_state_reflects_a_real_forwarded_stream_stop`).
      `GET /metrics` → live has no `loop_guarded`, row has no `loop_guarded`,
      top level has no `loop_guarded`.
    - `GET /control/status` → `loop_guard['attribution']` equals
@@ -438,6 +469,9 @@ Add tests:
      - completions: `id = format('chatcmpl-g%02d', issued.size + 1); issued << id`;
        return JSON response with that `id`.
      - `/metrics`: `[200, headers, [JSON.generate(live: nil, requests: issued.reverse.map { |id| { id: id } })]]`.
+   - Build the server with `server_handler: bridge` (status bridge lambda as
+     above, same pattern as
+     `test_control_status_egress_state_reflects_a_real_forwarded_stream_stop`).
    - Capture `$stderr` with `StringIO` around 51 identical
      `/v1/chat/completions` calls (`old = $stderr; $stderr = StringIO.new; ...
      err = $stderr.string; $stderr = old`), then assert:
@@ -469,7 +503,9 @@ Add tests:
      `frame = "data: #{chunk}\n\n"`; split into `first`/`second` halves.
    - `FakeForwarder.new([200, { 'content-type' => 'text/event-stream' },
      ->(out) { 3.times { out.write(first); out.write(second) } }])`; server with
-     `loop_guard_enabled: true`; call completions and `relay.call(FakeStream.new)`.
+     `server_handler: bridge` (status bridge lambda as above, same pattern as
+     `test_control_status_egress_state_reflects_a_real_forwarded_stream_stop`)
+     and `loop_guard_enabled: true`; call completions and `relay.call(FakeStream.new)`.
    - Assert `out.writes.count { |d| d.include?('finish_reason') && d.include?('stop') } == 1`,
      `out.writes.count { |d| d.include?('data: [DONE]') } == 1`, and
      `GET /control/status` → `loop_guard['egress'] == 'triggered'`.
@@ -559,7 +595,7 @@ green unchanged.
 - **type**: docs
 - **requirements**: R-63, R-64, R-65 (documentation of overflow + honest limits)
 - **depends_on**: 14-01, 14-02
-- **files** (scope fence): `docs/ARCHITECTURE.md`, `CHANGELOG.md`
+- **files_modified** (scope fence): `docs/ARCHITECTURE.md`, `CHANGELOG.md`
 
 **Action (no scope expansion):**
 
@@ -568,7 +604,9 @@ green unchanged.
      router attributes the badge from the guarded response's own request ID
      (not from the next live snapshot), and that egress parsing reassembles
      fragmented SSE/JSON frames across chunks with a trailing-fragment flush at
-     stream end.
+     stream end. Note that non-JSON-looking residuals (including a write split
+     inside a `data: ` prefix) are still processed eagerly as plain text, not
+     held; only JSON-looking residuals are buffered.
    - Metrics snapshot paragraph: `project_loop_guard` badges `live` and
      `requests` rows whose id matches a recorded guarded response id; the
      bounded guarded-id ring holds 50 entries and `/control/status`
@@ -613,7 +651,11 @@ push/PR/merge/tag/release.
 1. RED evidence: for each `type: tdd` task run the Docker command before the
    implementation change and record the failing test names/assertions.
    A test failing for the wrong reason (LoadError, typo, missing helper) is not
-   RED; fix the test first.
+   RED; fix the test first. `test_egress_reassembles_fragmented_sse_text_window_across_writes`
+   (14-01 test 3) is explicitly **conditional/characterization** (Phase 13
+   precedent: 13-04/13-05/13-07 reclassified when RED was not observable):
+   record whether it fails or passes on unmodified code, and do not block on
+   it being a required RED signal — it must be green after the carry buffer.
 2. GREEN evidence per task: same command, 0 failures.
 3. Re-run `test/router_loop_guard_test.rb` after 14-02 and `test/router_test.rb`
    after any 14-03-only change (docs task expects no test diff).
