@@ -415,3 +415,71 @@ its accepted findings are re-implemented cleanly here.
 
 Details: evidence in PR #30 audit addendum + `/tmp/pr30-merge-tree-check.txt`.
 Files: `lib/citri/dashboard/rack_support.rb`, `docs/*.md`, `CONTRIBUTING.md`.
+
+## Backlog
+
+Items captured from `.planning/BACKLOG-HOTFIXES.md` (file removed 2027-01-01
+after backlog review — delivered HF8-HF21 + HF-LOGIN-FIX + HF25 purged, they
+live in Phase 6 / quick tasks / Phase 10). Dispatch serial mono-slot
+(`omniroute/combo-coding-local`), one child at a time.
+
+### B1 — PWA + service worker (SvelteKit statique) — ex HF22
+- PO demande 2026-12-25. adapter-static + `serviceWorker` (ou vite-plugin-pwa).
+- Cache : shell statique uniquement (assets hashés cache-first, /monitor HTML
+  network-first) ; JAMAIS les données live (SSE + /metrics frais). Manifest PWA
+  (icônes, theme-color dark). Le SW doit être émis par le build SvelteKit et copié
+  dans `lib/citri/dashboard/build/`.
+- Route : investigation (adapter vs vite-plugin-pwa) puis gsd-quick si validé PO.
+
+### B2 — Rotation des logs engine (`engine-*.log`) — ex HF23
+- Constat 2026-12-26 : `log_io` (server.rb:970-974) ouvre en append sans limite —
+  `engine-muse.log` 31 Mo, disque à 98 %. Croissance non bornée.
+- Fix : rotation au spawn (rename `.log` → `.log.1`, garde N=2) ou stdlib
+  `Logger.new(path, 5, 10*1024**2)` ; zéro dépendance. Tests avec fakes.
+- Route : gsd-quick.
+
+### B3 — Tab controls : CTA switch par backend + backends 2/3 — ex HF24
+- PO 2026-12-28 : CTA par backend disparu (selectbox actuel, ControlsView.svelte) ;
+  switch n'affiche que 2 backends au lieu de 3 découverts.
+- À investiguer : découverte dynamique (filtre ready ?) + restauration CTA par backend.
+- Route : investigation puis gsd-quick.
+
+### B4 — 6 failures Ruby préexistantes : 4 SseTest + 2 ServerInstallerTest — ex HF26
+- Baseline 2026-12-30 : 516 runs / 2972 assertions / 6 failures ; persistent sur
+  main après PR #25 (CI verte = acceptées, à trier quand même).
+- SseTest : keepalive 15 s / sortie body instables (timing) ou vraie régression
+  publisher ? ServerInstallerTest : regex chemins systemd/OpenRC périmées ?
+- Route : gsd-debug puis fix ou exclusion documentée.
+
+### B5 — Impeccable re-critique post-merge, P1/P2 restants (score 30/40) — ex HF27
+- Source : re-critique 2027-01-01 sur dev `67dc6f4`. Restants :
+  - P1-1 bannière stale/offline sous le voile `dimmed` (+page.svelte) — sortir du dimming.
+  - P2-1 rail left 4px `.kpi-primary` non documenté (DESIGN.md) — documenter (recommandé PM).
+  - P2-2 âge bannière stale figé (LiveView `ageSec` sans horloge active) — âge vivant 1 Hz.
+  - P2-3 « Dismiss » ne dismiss pas (ControlsView) — renommer Retry ou vrai dismiss.
+  - P3 regroupé : % Memory ambigu, focus confirm bouton destructeur, restauration
+    focus annulation, tabpanel Backends, `idleLine` code mort, StatsView omet
+    engine_lost, cibles tactiles < 44pt.
+- Route : un enfant « polish re-critique » couvrant P1-1 + P2-1 + P2-2 + P2-3,
+  TDD RED→GREEN, respect DESIGN.md.
+
+### B6 — Dashboard KPI VRAM — ex HF28, Gitea #19 (rouvert 2027-01-01)
+- Probe VRAM existe (`c3cd632`, server.rb:975-993, sysfs `mem_info_vram_used`)
+  mais non exposé dans le snapshot `/monitor` ni affiché (zéro `vram` frontend/recorder).
+- Route : gsd-quick — exposition snapshot + carte KPI frontend.
+
+### B7 — Modal/popover répartition RAM/VRAM au clic des KPI — ex HF29, Gitea #20
+- PO 2026-12-28 : au clic KPI RAM engine + VRAM, répartition Moteur/model/KV Cache/
+  Cache conversation. « Si possible sinon abandonner » ; ponytail, cosmétique.
+- À investiguer : granularité disponible dans les données engine ? Si oui → popover
+  frontend ; si non → évaluer citri-core/backend ponytail, sinon abandon (décision PO).
+- Route : investigation puis gsd-quick ou abandon documenté.
+
+### B8 — Bug auto-update : logs et résilience — ex HF30, Gitea #27
+- PO 2026-12-31 : logs `installing/fetching/verifying` sans dire QUOI on vérifie
+  (SHA sans version actuelle, réinstalle même si identique) ; erreur ne nomme pas
+  l'élément en échec ; restart partiel possible si les autres éléments ont réussi.
+- **Chevauchement Phase 11** : R-48 (logs explicites par étape) déjà livré via
+  `8b16a50`/PR #25. Restent les gaps : SHA/version dans les logs, élément en échec
+  nommé, politique de restart partiel.
+- Route : gsd-debug d'abord (prod « Phase: Failed · 1m 2s »), puis fix gsd-quick.
