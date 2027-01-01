@@ -320,13 +320,14 @@ module Citri
                                  elsif timings && timings[:cache_n].is_a?(Integer)
                                    timings[:cache_n]
                                  end
-        # Keep the existing row/totals fallback for compatibility, but never
-        # classify missing cache measurements as cold in the cumulative count.
-        cached_tokens = observed_cached_tokens || 0
+        # Cache honesty (Phase 13): a missing cache measurement stays nil in
+        # the row (never a fabricated 0); the cumulative cold counter only
+        # counts an explicitly observed numeric zero.
+        cached_tokens = observed_cached_tokens
         output_tokens = timings && timings[:predicted_n].is_a?(Integer) ? timings[:predicted_n] : 0
         prompt_ms = num_value(timings && timings[:prompt_ms], 0.0)
         decode_ms = num_value(timings && timings[:predicted_ms], 0.0)
-        prefill_tok_s = prompt_ms > 0 ? ((prompt_tokens - cached_tokens) / (prompt_ms / 1000.0)).round(2) : 0.0
+        prefill_tok_s = prompt_ms > 0 ? ((prompt_tokens - (cached_tokens || 0)) / (prompt_ms / 1000.0)).round(2) : 0.0
         rate = timings && timings[:predicted_per_second]
         decode_tok_s = (rate.is_a?(Numeric) && rate.finite?) ? rate.to_f.round(2) : 0.0
         drafts_offered = timings && timings[:draft_n].is_a?(Integer) ? timings[:draft_n] : 0
@@ -354,7 +355,9 @@ module Citri
         @history.shift while @history.size > @history_limit
         @totals[:requests] += 1
         @totals[:prompt_tokens] += entry[:prompt_tokens]
-        @totals[:cached_tokens] += entry[:cached_tokens]
+        # nil rows add 0 to the running sum: totals.cached_tokens is the sum of
+        # observed values only, never a fabricated zero.
+        @totals[:cached_tokens] += (entry[:cached_tokens] || 0)
         @totals[:cold_cache_total] += 1 if observed_cached_tokens == 0
         @totals[:output_tokens] += entry[:output_tokens]
         @totals[:prompt_ms] += entry[:prompt_ms]
@@ -366,7 +369,9 @@ module Citri
 
       # The in-flight request at shutdown: a zero-usage history entry so the
       # requests table and totals count it instead of losing it. No usage was
-      # ever observed, so every usage-derived field is 0/nil — never fabricated.
+      # ever observed, so every usage-derived field is 0/nil — the cached
+      # measurement stays unknown (nil), never a fabricated zero, and the
+      # cold-cache counter is untouched.
       def handle_engine_lost(req)
         return unless req
 
@@ -374,7 +379,7 @@ module Citri
           id: req[:id], time: req[:wall_time],
           duration_s: (@monotonic_clock.call - req[:started_at]).round(3),
           finish: 'engine_lost',
-          prompt_tokens: req[:prompt_tokens], cached_tokens: 0, output_tokens: 0,
+          prompt_tokens: req[:prompt_tokens], cached_tokens: nil, output_tokens: 0,
           prompt_ms: 0.0, decode_ms: 0.0,
           prefill_tok_s: 0.0, decode_tok_s: 0.0,
           error_class: 'EngineLost',
@@ -391,15 +396,17 @@ module Citri
       end
 
       def compute_cache_cause(cached_tokens, cache_key, cache_session)
-        return nil if cached_tokens > 0
+        # nil-safe: only an observed positive measurement short-circuits; a nil
+        # measurement still gets its lineage cause from prior rows.
+        return nil if cached_tokens.is_a?(Integer) && cached_tokens > 0
 
         if cache_key.nil? && !cache_session.nil?
           prior = find_prior(:cache_session, cache_session)
-          return (prior && prior[:cached_tokens] > 0) ? 'prefix_diverged' : 'cold_start'
+          return (prior && prior[:cached_tokens].is_a?(Integer) && prior[:cached_tokens] > 0) ? 'prefix_diverged' : 'cold_start'
         end
         unless cache_key.nil?
           prior = find_prior(:cache_key, cache_key)
-          return (prior && prior[:cached_tokens] > 0) ? 'prefix_diverged' : 'key_changed'
+          return (prior && prior[:cached_tokens].is_a?(Integer) && prior[:cached_tokens] > 0) ? 'prefix_diverged' : 'key_changed'
         end
         nil
       end

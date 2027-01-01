@@ -337,7 +337,7 @@ class RecorderTest < Minitest::Test
 
     entry = rec.snapshot[:requests].first
     assert_equal 1234, entry[:prompt_tokens]
-    assert_equal 0, entry[:cached_tokens]
+    assert_nil entry[:cached_tokens]
     assert_equal 0, entry[:output_tokens]
     assert_in_delta 0.0, entry[:prompt_ms], 0.001
     assert_in_delta 0.0, entry[:decode_ms], 0.001
@@ -366,7 +366,7 @@ class RecorderTest < Minitest::Test
 
     entry = rec.snapshot[:requests].first
     assert_equal 100, entry[:prompt_tokens]
-    assert_equal 0, entry[:cached_tokens]
+    assert_nil entry[:cached_tokens]
     assert_equal 2, entry[:output_tokens]
     assert_in_delta 50.0, entry[:decode_ms], 0.01
     assert_in_delta 40.0, entry[:decode_tok_s], 0.01
@@ -475,6 +475,111 @@ class RecorderTest < Minitest::Test
     snap = rec.snapshot
     assert_equal 'idle', snap[:live][:state]
     assert_equal [ID_B, ID_A], snap[:requests].map { |e| e[:id] }
+  end
+
+  # --- Phase 13 (task 13-02): cache honesty — nil vs explicit zero ---------
+
+  def test_missing_usage_on_finish_keeps_cached_tokens_nil
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'error' })
+
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+  end
+
+  def test_missing_cached_details_keeps_nil
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 10 } })
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+
+    engine.emit(:start, { id: ID_B, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_B, finish: 'stop',
+                           usage: { prompt_tokens_details: { cached_tokens: '0' } } })
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+  end
+
+  def test_explicit_zero_usage_and_cache_n_increment_cold_total_once
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop',
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 0 } } })
+    assert_equal 0, rec.snapshot[:requests].first[:cached_tokens]
+    assert_equal 1, rec.snapshot[:totals][:cold_cache_total]
+
+    engine.emit(:start, { id: ID_B, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_B, finish: 'stop', timings: { cache_n: 0 } })
+    assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
+
+    engine.emit(:start, { id: 'warm-c', prompt_tokens: 10 })
+    engine.emit(:finish, { id: 'warm-c', finish: 'stop',
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 5 } } })
+    assert_equal 5, rec.snapshot[:requests].first[:cached_tokens]
+    assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
+    assert_equal 5, rec.snapshot[:totals][:cached_tokens]
+  end
+
+  def test_prefill_rate_treats_unknown_cached_as_zero_without_faking_the_row
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: nil,
+                           timings: { prompt_ms: 100.0 } })
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cached_tokens]
+    # (10 - 0) / 0.1 s = 100.0 tok/s; the row keeps cached_tokens nil.
+    assert_in_delta 100.0, entry[:prefill_tok_s], 0.01
+  end
+
+  def test_cache_cause_handles_nil_cached_tokens_with_lineage
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    # Keyed with no measurement: lineage cause still applies (key_changed).
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10, cache_key: 'k' })
+    engine.emit(:finish, { id: ID_A, finish: 'stop' })
+    assert_equal 'key_changed', rec.snapshot[:requests].first[:cache_cause]
+
+    # Hit row then a nil-measurement row on the same key: prefix_diverged.
+    engine.emit(:start, { id: 'hit-k', prompt_tokens: 10, cache_key: 'k' })
+    engine.emit(:finish, { id: 'hit-k', finish: 'stop',
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 100 } } })
+    assert_nil rec.snapshot[:requests].first[:cache_cause]
+    engine.emit(:start, { id: 'nil-k', prompt_tokens: 10, cache_key: 'k' })
+    engine.emit(:finish, { id: 'nil-k', finish: 'stop' })
+    assert_equal 'prefix_diverged', rec.snapshot[:requests].first[:cache_cause]
+
+    # Prior nil row then explicit zero on a cache_session: cold_start.
+    engine.emit(:start, { id: 'nil-s', prompt_tokens: 10, cache_session: 3 })
+    engine.emit(:finish, { id: 'nil-s', finish: 'stop', cache_session: 3 })
+    assert_nil rec.snapshot[:requests].first[:cached_tokens]
+    engine.emit(:start, { id: 'zero-s', prompt_tokens: 10, cache_session: 3 })
+    engine.emit(:finish, { id: 'zero-s', finish: 'stop', cache_session: 3,
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 0 } } })
+    assert_equal 'cold_start', rec.snapshot[:requests].first[:cache_cause]
+  end
+
+  def test_engine_lost_keeps_cached_unknown_and_never_counts_cold
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    rec.close
+
+    entry = rec.snapshot[:requests].first
+    assert_equal 'engine_lost', entry[:finish]
+    assert_nil entry[:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
   end
 
   def test_progress_of_queued_request_updates_its_own_pool_entry
@@ -731,11 +836,12 @@ class RecorderTest < Minitest::Test
     assert_equal 2, rec.snapshot[:requests].size
     assert_equal 5, rec.snapshot[:totals][:requests]
 
-    # Engine loss fabricates a zero-valued history row; that is not observed
-    # cold-cache usage and must not inflate the cumulative counter.
+    # Engine loss keeps the cache measurement unknown (nil row); that is not
+    # observed cold-cache usage and must not inflate the cumulative counter.
     engine.emit(:start, { id: 'interrupted', prompt_tokens: 10 })
     rec.close
     assert_equal 'engine_lost', rec.snapshot[:requests].first[:finish]
+    assert_nil rec.snapshot[:requests].first[:cached_tokens]
     assert_equal 6, rec.snapshot[:totals][:requests]
     assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
   end
@@ -1102,7 +1208,7 @@ class RecorderTest < Minitest::Test
     assert_equal 'engine_lost', entry[:finish]
     assert_equal 'EngineLost', entry[:error_class]
     assert_equal 1234, entry[:prompt_tokens]
-    assert_equal 0, entry[:cached_tokens]
+    assert_nil entry[:cached_tokens]
     assert_equal 0, entry[:output_tokens]
     assert_equal 0.0, entry[:prompt_ms]
     assert_equal 0.0, entry[:decode_ms]
