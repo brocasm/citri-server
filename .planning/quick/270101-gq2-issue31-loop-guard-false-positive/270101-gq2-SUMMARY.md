@@ -58,3 +58,23 @@ detection + missing warning/triggered states. Branch `fix/issue31-loop-guard`
 ## Gates
 
 No push, no PR, no merge, no tag. CHANGELOG.md untouched. PO holds delivery gates.
+
+## Post-execution review gates (2027-01-01)
+
+Independent plan-check + review + verification run post-execution:
+see `270101-gq2-REVIEW.md` and `270101-gq2-VERIFICATION.md`.
+
+- Verdict: **READY-WITH-FIXES**. Critical finding: `/control/status`
+  `loop_guard.egress` always reports `idle` — `guard_egress` feeds a fresh
+  per-request detector and never propagates state to `@loop_guard_egress`
+  (router.rb:73/278/499); the payload test bypasses the wiring via
+  `instance_variable_get`. Fix decided by PM/PO. Warning: ingress `triggered`
+  is not latched (semantics decision). Lean: `mode` methods + Egress `@state`
+  writes are dead code (−8 lines).
+- Verification: baseline (origin/dev) `540 runs, 7 failures, 4 errors` vs
+  HEAD `544 runs, 7 failures, 4 errors` — identical failure list (all
+  pre-existing frontend-build). Targeted loop-guard tests green. RED
+  demonstrated by running HEAD tests against the origin/dev lib.
+- Security pass: no new attack surface (constant annotation message, bounded
+  windows, per-request egress detector, no client-crafted cross-request
+  effects).
