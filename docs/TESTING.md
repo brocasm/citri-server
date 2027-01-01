@@ -18,7 +18,7 @@ The repository has three independent test suites, one per runtime:
 | --- | --- |
 | Framework | Minitest 5.25.5 (`minitest/autorun` is required by `test/test_helper.rb`) |
 | Runner | Rake `Rake::TestTask` in `Rakefile` (default task `test`) |
-| Test files | `test/*_test.rb` (22 files) |
+| Test files | `test/*_test.rb` (21 files) |
 | Runtime | Ruby `>= 3.2` (`citri-server.gemspec` `required_ruby_version`); CI and the Docker recipes use `ruby:3.3` |
 
 The dev dependencies are declared in `citri-server.gemspec` and pinned in
@@ -54,7 +54,7 @@ Where `/root/.npm` is not writable, prefix the npm commands with
 | --- | --- |
 | Framework | Node.js built-in test runner (`node:test` + `node:assert/strict`) |
 | Runner | `npm test` in `frontend/`, which runs `node --test "test/*.test.js"` |
-| Test files | `frontend/test/*.test.js` (23 files) |
+| Test files | `frontend/test/*.test.js` (17 files) |
 | Node version | Node 22 (pinned by `actions/setup-node` in CI) |
 
 No test framework is installed: `frontend/package.json` has no jest, vitest or
@@ -116,7 +116,7 @@ swap its trailing `rake test` for the `ruby -Ilib:test ...` command you want.
 
 ```bash
 cd frontend
-npm test          # node --test "test/*.test.js" — all 23 files
+npm test          # node --test "test/*.test.js" — all 17 files
 ```
 
 One file at a time by invoking the runner directly:
@@ -225,9 +225,8 @@ enforcement step in CI.
 
 ## CI integration
 
-CI runs on Gitea Actions in `.gitea/workflows/ci.yml`: workflow name `ci`,
-single job `gate`, triggered on `pull_request` targeting `dev` or `main`. Steps
-in order:
+The repository's workflow definition contains a `gate` job. Reproduce these
+steps locally:
 
 1. **frontend tests + build** — `working-directory: frontend` with Node 22
    (`actions/setup-node@v4`, `node-version: '22'`): `npm ci`, `npm run build`,
@@ -244,7 +243,7 @@ in order:
    scripts/release-notes.test.mjs scripts/publish-release.test.mjs
    scripts/release-workflow.test.mjs`.
 
-`.gitea/workflows/release.yml` is the release path on pushes to `main`. Its
+The release workflow is the release path on pushes to `main`. Its
 **frontend tests + build (docker node:22)** step runs `npm ci`, `npm run build`
 and `npm test` inside `frontend/` before the gem is built; it does not run
 `rake test`.

@@ -11,7 +11,7 @@ See [README.md](README.md) for install, run and build instructions, [docs/ARCHIT
 Prerequisites:
 
 - Ruby `>= 3.2` (`citri-server.gemspec`).
-- Node 22 for the frontend tests and build — `.gitea/workflows/ci.yml` pins `node-version: '22'`; the README's source-build notes ask for Node `>= 20.19`.
+- Node 22 for the frontend tests and build — the CI workflow pins `node-version: '22'`; the README's source-build notes ask for Node `>= 20.19`.
 - `docker` if you run the Ruby suite the way CI does (`ruby:3.3`), since Ruby is not required on the host.
 
 The static dashboard build is not committed (`lib/citri/dashboard/build/` and `frontend/build/` are gitignored), and Ruby contract tests such as `test/dashboard_build_test.rb` and `test/proxy_test.rb` read it. Build it before running those tests:
@@ -42,7 +42,7 @@ docker run --rm -v "$PWD":/src -w /src ruby:3.3 bash -lc \
 ## Coding standards
 
 - No linter or formatter is configured in this repository: there is no ESLint, Prettier, Biome, RuboCop or `.editorconfig` file, and CI has no lint step. Match the surrounding file — two-space indentation, `# frozen_string_literal: true` as the first line of Ruby files.
-- The gate is the test suite. The `ci` workflow (`.gitea/workflows/ci.yml`) runs `npm ci`, `npm run build` and `npm test` in `frontend/`, copies the build into `lib/citri/dashboard/build/`, runs `rake test` in `ruby:3.3`, fails if `lib/citri/dashboard/build` is tracked by git, and runs the release-script tests:
+- The gate is the test suite. The CI workflow runs `npm ci`, `npm run build` and `npm test` in `frontend/`, copies the build into `lib/citri/dashboard/build/`, runs `rake test` in `ruby:3.3`, fails if `lib/citri/dashboard/build` is tracked by git, and runs the release-script tests:
   ```sh
   node --test scripts/release-notes.test.mjs scripts/publish-release.test.mjs scripts/release-workflow.test.mjs
   ```
@@ -51,16 +51,16 @@ docker run --rm -v "$PWD":/src -w /src ruby:3.3 bash -lc \
 
 ## Pull requests
 
-- Cut branches from `dev` and open the PR against `dev`. `main` is the delivery branch and is never committed to directly; validated work reaches it by PR from `dev`, and `live` is a deployment marker pointing at a validated `main` commit. Existing feature branches follow `feat/*` and `fix/*`.
+- Create a feature branch from `main` and open the PR on GitHub (<https://github.com/brocasm/citri-server>) against `main`. Do not push directly to `main` or create tags. Existing feature branches follow `feat/*` and `fix/*`.
 - Write conventional-commit subjects, as in the history: `feat(scope): ...`, `fix(scope): ...`, `docs(scope): ...`. `chore(release): vX.Y.Z [skip ci]` is written by the release workflow, not by hand.
 - Add an entry under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md) with every PR. The file follows Keep a Changelog; the released `## vX.Y.Z — YYYY-MM-DD` sections are promoted only by the release workflow.
 - Include tests for behavior changes — Ruby tests are `test/*_test.rb` using helpers from `test/test_helper.rb` (`FakeEngine`, `FakeClock`), frontend tests are `frontend/test/*.test.js`.
-- The `ci / gate (pull_request)` check must pass. It runs on pull requests to both `dev` and `main`, and `scripts/apply-branch-protection.mjs` makes it the required status check on `main`.
-- Merging to `main` publishes a release: `.gitea/workflows/release.yml` bumps the patch version, promotes the changelog, tags `vX.Y.Z`, mirrors `main` and the tag to the GitHub repository, and pushes `citri-server.gem` to RubyGems. Every push to `main` creates a release, so merge deliberately.
+- Run the frontend and Ruby test suites locally before opening the PR. The maintainer runs the repository's CI and release automation.
+- Release publication and branch protection are handled by the maintainer; do not create tags or push directly to `main`.
 
 ## Issue reporting
 
-The repository lives on Gitea (the `origin` remote) — file issues, bug reports and feature requests there: <https://gitea.grevire.dev/Grevire/citri-server/issues>. <!-- VERIFY: the /issues web path is derived from the origin remote (https://gitea.grevire.dev/Grevire/citri-server.git), not from a file in the repository --> The GitHub repository (<https://github.com/brocasm/citri-server>) mirrors `main` only; changes land on Gitea.
+File issues, bug reports and feature requests on GitHub: <https://github.com/brocasm/citri-server/issues>. Use the public repository's pull requests for contributions.
 
 There are no issue templates in the repository, so include:
 
