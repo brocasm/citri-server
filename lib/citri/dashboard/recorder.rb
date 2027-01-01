@@ -83,8 +83,10 @@ module Citri
         # Bounded FIFO pool of in-flight requests (arrival order). @live_id is
         # the id of the request that LAST emitted :progress (the one holding the
         # engine slot).
-        # shortcut: FIFO fallback approximates the slot holder until the first
-        # :progress; upgrade when upstream exposes slot acquisition (citri >= 0.2.0).
+        # Live view renders only a request that emitted :progress (the slot
+        # holder). Waiting requests stay in `active` with progressing: false and
+        # are never rendered as busy. Upgrade when upstream exposes slot
+        # acquisition (:start ordering) if tighter attribution becomes possible.
         @queue = []
         @live_id = nil
         @evict_warned = false
