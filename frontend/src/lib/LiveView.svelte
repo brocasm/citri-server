@@ -213,9 +213,9 @@
       <div><span class="label">Cached</span><span class="value num">{tv.cached}</span></div>
       <div><span class="label">Decoded</span><span class="value num">{tv.decoded}</span></div>
       <div><span class="label">Cache usage</span><span class="value num">{tv.cacheUsage}</span></div>
+      <div><span class="label">Cold</span><span class="value num">{coldCacheTotal}</span></div>
+      <div><span class="label">Drafts</span><span class="value num">{draftsView(totals)}</span></div>
     </div>
-    <p class="side-line num">Cold: {coldCacheTotal}</p>
-    <p class="side-line num">Drafts: {draftsView(totals)}</p>
     <p class="side-line num">Recent activity: stop {fc.stop} · error {fc.error} · disconnect {fc.disconnect} · rejected {fc.rejected} · engine lost {fc.engine_lost}</p>
   </div>
 </section>

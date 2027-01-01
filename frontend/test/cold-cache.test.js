@@ -8,7 +8,12 @@ const citron = readFileSync(new URL('../src/lib/Citron.svelte', import.meta.url)
 
 test('Cumulative tokens displays one cumulative cold-cache count', () => {
   assert.match(liveView, /const coldCacheTotal = \$derived\(fmtInt\(snapshot\?\.totals\?\.cold_cache_total\)\);/);
-  assert.match(liveView, /<p class="side-line num">Cold: \{coldCacheTotal\}<\/p>/);
+  // Cold + Drafts live in the cum-grid like the other fields (same label
+  // above, same big monospace value below), not as side-lines below it.
+  assert.match(liveView, /<div><span class="label">Cold<\/span><span class="value num">\{coldCacheTotal\}<\/span><\/div>/);
+  assert.match(liveView, /<div><span class="label">Drafts<\/span><span class="value num">\{draftsView\(totals\)\}<\/span><\/div>/);
+  assert.doesNotMatch(liveView, /side-line num">Cold:/);
+  assert.doesNotMatch(liveView, /side-line num">Drafts:/);
   assert.doesNotMatch(liveView, /coldCount|cold\.cold|cold\.total| of \$\{cold\.total\} kept/);
 });
 
