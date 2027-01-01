@@ -109,10 +109,6 @@
     <p class="side-line num">last {newest ? fmt(newest.prefill_tok_s, 1) : EM_DASH}</p>
   </div>
   <div class="card">
-    <div class="label">Drafts (acc/offered)</div>
-    <div class="value wrap num">{draftsView(totals)}</div>
-  </div>
-  <div class="card">
     <div class="label">RAM available</div>
     <div class="value main num">{ram.available} <small>{ram.percent}</small></div>
     <p class="side-line num">of {ram.total} total</p>
