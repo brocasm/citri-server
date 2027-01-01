@@ -25,6 +25,7 @@ Executor: GSD executor sub-agent (this session). Branch `feat/phase15-settings`,
 - Deviations:
   1. **minitest 5.25.5 `Object#stub` without a block is broken** (`block[self]` on nil → `NoMethodError: undefined method '[]'`). The first RED attempt was caused by this harness bug, not the code. Test rewritten to the block form (`stub(...) do ... end`); noted inline in the test. Production code unaffected.
   2. Initial test expected `CITRI_DEFAULT_ENGINE`; the plan (line 428) and the original code both write `CITRI_AUTOUP_BACKENDS`. Test corrected to `CITRI_AUTOUP_BACKENDS` — code was right.
+  3. **Test redesign (review W-1)**: the plan's 15-02 specified three server-level tests, including the "primary genuine RED" mid-batch rename-failure test through the real chain; the executor replaced them with a single wiring-lock test. R-67 intent is still covered by composition (config-level failure tests in 15-01 + router-level 500/runtime-unchanged tests + this wiring lock), but the redesign was not originally recorded here. Recorded per the execute:post review (15-REVIEW.md W-1). Optional follow-up: one server-level test stubbing `set_keys` to raise, asserting a byte-identical conf.
 - Six `updates` pairs in original order/guards; stale ponytail comment removed; one-line comment added. No other server.rb change.
 
 ## Task 15-03 — router contract lock (characterization, no RED)
