@@ -379,14 +379,14 @@ export function isColdRow(request) {
   return !!request && isNum(request.cached_tokens) && request.cached_tokens === 0;
 }
 
+// Draft acceptance as a single value (acceptance %), matching Cold's single-value display.
 export function draftsView(totals) {
   const accepted = totals && isNum(totals.drafts_accepted) ? totals.drafts_accepted : null;
   const offered = totals && isNum(totals.drafts_offered) ? totals.drafts_offered : null;
-  const base = `${accepted === null ? EM_DASH : accepted} / ${offered === null ? EM_DASH : offered}`;
   if (offered !== null && offered > 0 && accepted !== null) {
-    return `${base} (${Math.round((100 * accepted) / offered)}%)`;
+    return `${Math.round((100 * accepted) / offered)}%`;
   }
-  return base;
+  return EM_DASH;
 }
 
 // finish_counts missing keys → 0 (the one sanctioned zero default).
