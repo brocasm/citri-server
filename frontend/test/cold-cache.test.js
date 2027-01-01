@@ -5,9 +5,10 @@ import { readFileSync } from 'node:fs';
 const liveView = readFileSync(new URL('../src/lib/LiveView.svelte', import.meta.url), 'utf8');
 const appCss = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
 
-test('Cumulative tokens counts cold-cache requests with an empty-state fallback', () => {
-  assert.match(liveView, /coldCount\(snapshot \? snapshot\.requests : null\)/);
-  assert.match(liveView, /cold\.total === 0 \? EM_DASH : `Cold: \$\{cold\.cold\} of \$\{cold\.total\} kept`/);
+test('Cumulative tokens displays one cumulative cold-cache count', () => {
+  assert.match(liveView, /const coldCacheTotal = \$derived\(fmtInt\(snapshot\?\.totals\?\.cold_cache_total\)\);/);
+  assert.match(liveView, /<p class="side-line num">Cold: \{coldCacheTotal\}<\/p>/);
+  assert.doesNotMatch(liveView, /coldCount|cold\.cold|cold\.total| of \$\{cold\.total\} kept/);
 });
 
 test('WIP card frosts only during cold-cache prefill', () => {

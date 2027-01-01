@@ -88,6 +88,7 @@ class MiddlewareTest < Minitest::Test
     assert_equal 0, data['requests_kept']
     assert_equal TOTALS_KEYS.map(&:to_sym).sort, data['totals'].keys.map(&:to_sym).sort
     assert_equal 0, data['totals']['requests']
+    assert_equal 0, data['totals']['cold_cache_total']
     stats = data['stats']
     assert_equal %w[decode_tok_s prompt_tok_s wall_s].sort, stats.keys.sort
     %w[decode_tok_s prompt_tok_s wall_s].each do |key|

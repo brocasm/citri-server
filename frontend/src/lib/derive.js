@@ -379,11 +379,6 @@ export function isColdRow(request) {
   return !!request && isNum(request.cached_tokens) && request.cached_tokens === 0;
 }
 
-export function coldCount(requests) {
-  if (!Array.isArray(requests)) return { cold: 0, total: 0 };
-  return { cold: requests.filter(isColdRow).length, total: requests.length };
-}
-
 export function draftsView(totals) {
   const accepted = totals && isNum(totals.drafts_accepted) ? totals.drafts_accepted : null;
   const offered = totals && isNum(totals.drafts_offered) ? totals.drafts_offered : null;

@@ -283,7 +283,10 @@ sudo systemctl restart citri-server
   drafts_offered, drafts_accepted, cache_key, conversation_id, cache_session,
   cache_cause` — the cache-identity keys are `null` until the upstream hook
   lands.
-- `totals`: cumulative counters; `stats`: mean/median/p95/min/max/n for
+- `totals`: cumulative counters, including `cold_cache_total` — the number of
+  finished requests with an explicitly observed `cached_tokens == 0` since the
+  recorder started (missing cache measurements and interrupted requests are
+  not counted); `stats`: mean/median/p95/min/max/n for
   `prompt_tok_s`, `decode_tok_s`, `wall_s`; `finish_counts`: counts per finish
   reason.
 

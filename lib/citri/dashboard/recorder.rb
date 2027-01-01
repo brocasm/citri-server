@@ -77,6 +77,7 @@ module Citri
         @cv = ConditionVariable.new
         @history = []
         @totals = { requests: 0, prompt_tokens: 0, cached_tokens: 0, output_tokens: 0,
+                    cold_cache_total: 0,
                     prompt_ms: 0.0, decode_ms: 0.0, drafts_offered: 0, drafts_accepted: 0 }
         # Bounded FIFO pool of in-flight requests (arrival order). @live_id is
         # the id of the request that LAST emitted :progress (the one holding the
@@ -303,14 +304,15 @@ module Citri
         error_class = fields[:error].is_a?(String) ? string_value(fields[:error], 200) : nil
 
         prompt_tokens = usage && usage[:prompt_tokens].is_a?(Integer) ? usage[:prompt_tokens] : req[:prompt_tokens]
-        cached_tokens = if usage && usage[:prompt_tokens_details].is_a?(Hash) &&
-                           usage[:prompt_tokens_details][:cached_tokens].is_a?(Integer)
-                          usage[:prompt_tokens_details][:cached_tokens]
-                        elsif timings && timings[:cache_n].is_a?(Integer)
-                          timings[:cache_n]
-                        else
-                          0
-                        end
+        observed_cached_tokens = if usage && usage[:prompt_tokens_details].is_a?(Hash) &&
+                                     usage[:prompt_tokens_details][:cached_tokens].is_a?(Integer)
+                                   usage[:prompt_tokens_details][:cached_tokens]
+                                 elsif timings && timings[:cache_n].is_a?(Integer)
+                                   timings[:cache_n]
+                                 end
+        # Keep the existing row/totals fallback for compatibility, but never
+        # classify missing cache measurements as cold in the cumulative count.
+        cached_tokens = observed_cached_tokens || 0
         output_tokens = timings && timings[:predicted_n].is_a?(Integer) ? timings[:predicted_n] : 0
         prompt_ms = num_value(timings && timings[:prompt_ms], 0.0)
         decode_ms = num_value(timings && timings[:predicted_ms], 0.0)
@@ -343,6 +345,7 @@ module Citri
         @totals[:requests] += 1
         @totals[:prompt_tokens] += entry[:prompt_tokens]
         @totals[:cached_tokens] += entry[:cached_tokens]
+        @totals[:cold_cache_total] += 1 if observed_cached_tokens == 0
         @totals[:output_tokens] += entry[:output_tokens]
         @totals[:prompt_ms] += entry[:prompt_ms]
         @totals[:decode_ms] += entry[:decode_ms]

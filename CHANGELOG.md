@@ -21,8 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model now appears in the header next to a Settings link.
 - WIP queue drops are muted except the first, and the WIP card frosts over
   when a cold-cache prefill is active.
-- Requests rows show a ❄ marker for cold-cache (zero cached tokens) rows,
-  and the Live view summarizes the cold share of kept requests.
+- Requests rows show a ❄ marker for cold-cache (zero cached tokens) rows.
+- The Live view shows one cumulative `Cold: N` count. The `/metrics` snapshot
+  exposes it as `totals.cold_cache_total`; it accumulates since recorder boot
+  and only counts requests with an explicitly observed zero cache measurement.
 
 ### Added
 - HF25 Recorder `engine_lost`: closing the engine child with a request still
