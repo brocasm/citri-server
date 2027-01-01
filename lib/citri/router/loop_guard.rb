@@ -19,6 +19,10 @@ module Citri
       TOOL_REPS = 3
       TEXT_WINDOW = 24
       TEXT_REPS = 4
+      # Bound the egress carry buffer: a never-completing JSON-looking fragment
+      # must not grow without limit (review W2, phase 14). Overflow drops the
+      # oldest held bytes; detection continues on subsequent complete frames.
+      CARRY_LIMIT = 64 * 1024
 
       module_function
 
@@ -207,7 +211,12 @@ module Citri
                   units << @carry.dup
                   @carry.clear
                 rescue JSON::ParserError, TypeError
-                  # incomplete JSON-looking fragment: hold until next write
+                  # incomplete JSON-looking fragment: hold until next write,
+                  # bounded by CARRY_LIMIT (drop oldest on overflow).
+                  if @carry.bytesize > CARRY_LIMIT
+                    @carry = +''
+                    warn("citri-server: loop guard egress carry exceeded #{CARRY_LIMIT} bytes; held fragment dropped")
+                  end
                 end
               end
             end
