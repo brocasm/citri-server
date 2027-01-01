@@ -101,3 +101,8 @@ last_activity_desc: Phase 13 recorder/live-contract merged on dev; Phase 14 plan
 ## Phase 16 — Static route hardening + docs reconciliation (Planning 2027-01-01)
 - Scope: R-68 static route hardening (extensionless .html resolution, null-byte rescue, containment preserved), R-69 docs reconciliation of six conflicting docs (public-docs doctrine: no Gitea/private infra). Context: .planning/phases/16-static-route-docs/16-CONTEXT.md.
 - Worktree: .worktrees/phase16-static-route on feat/phase16-static-route (base 2c09046).
+
+## Phase 16 — Static route hardening + docs reconciliation (Completed 2027-01-01)
+- Merged on dev (3032628). Plan checked (PASSED, 0 blockers/warnings), executed (318e855, 38574b1, 32122e4), reviewed APPROVE WITH NOTES (0 blockers, 1 WARNING — Gemfile.lock residue reverted; security defenses preserved, parity held, docs accurate).
+- Independent verification on merged dev: static_build 4/57, middleware 26/309, router 94/542, config 30/225, server 127/549, loop_guard 17/109, sse 14/90, recorder 56/676 — all green. Worktree + branch cleaned.
+- Audit chain 13→14→15→16 CLOSED on dev. PO gates pending: push, PR dev→main, deploy, CHANGELOG Unreleased entry.
