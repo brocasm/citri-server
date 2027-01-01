@@ -167,6 +167,7 @@ module Citri
           when :start then handle_start(fields)
           when :progress then handle_progress(fields)
           when :finish then handle_finish(fields)
+          when :resume, :checkpoint then nil # accepted, explicitly ignored: no state change, no cache identity, never a finish
           end
           @version += 1
           @cv.broadcast

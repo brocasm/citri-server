@@ -582,6 +582,51 @@ class RecorderTest < Minitest::Test
     assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
   end
 
+  # --- Phase 13 (task 13-04): :resume / :checkpoint consumed, never fabricated
+  # Characterization: the fall-through already ignores these events silently,
+  # so this test passes before the explicit `when :resume, :checkpoint` branch;
+  # the branch converts implicit handling to explicit.
+
+  def test_resume_and_checkpoint_events_are_ignored_without_raising_or_fabricating_identity
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 8 })
+    engine.emit(:progress, { id: ID_A, processed: 100, total: 100 })
+    live = rec.snapshot[:live]
+    assert_equal ID_A, live[:id]
+    assert_nil live[:park]
+
+    captured = StringIO.new
+    old_stderr = $stderr
+    $stderr = captured
+    begin
+      engine.emit(:resume, { id: ID_A, cache_session: 7, cache_key: 'k',
+                             conversation_id: 'c', usage: { prompt_tokens: 1 } })
+      engine.emit(:checkpoint, { id: ID_A, cache_session: 7, cache_key: 'k',
+                                 conversation_id: 'c' })
+      engine.emit(:resume, { id: 'unknown' })
+    ensure
+      $stderr = old_stderr
+    end
+    assert_equal '', captured.string # no 'observer failed' warning: explicit handling, not a rescued exception
+
+    snap = rec.snapshot
+    assert_equal 0, snap[:requests_kept]
+    assert_equal({}, snap[:finish_counts]) # never a finish
+    assert_equal ID_A, snap[:live][:id]
+    assert_nil snap[:live][:park]
+    row = snap[:active].first
+    assert_equal ID_A, row[:id]
+    assert_nil row[:park]
+    assert_equal ACTIVE_KEYS, row.keys.sort
+
+    engine.emit(:finish, { id: ID_A, finish: 'stop' })
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cache_key] # no identity fabrication
+    assert_nil entry[:conversation_id]
+    assert_nil entry[:cache_session]
+  end
+
   # --- Phase 13 (task 13-03): predicted_n / predicted_ms mapping -----------
 
   def test_decode_progress_maps_predicted_n_and_predicted_ms
