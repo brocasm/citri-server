@@ -786,12 +786,35 @@ class RouterTest < Minitest::Test
     assert_equal 1, persisted.length
   end
 
+  # Contract lock (15-03): deliberate overlap with the round-trip test above —
+  # the single-callback promise for the 3-field batch is pinned here too. Do
+  # NOT merge/delete; the round-trip test stays as-is.
+  def test_control_settings_put_loop_guard_three_fields_persists_in_one_call
+    persisted = []
+    server = build_server(settings_persist: ->(changes) { persisted << changes })
+    status, _headers, body = server.call(env_for('/control/settings', method: 'PUT', body: JSON.generate(
+      loop_guard_enabled: false, loop_guard_threshold: 42, loop_guard_similarity: 0.95)))
+    assert_equal 200, status
+    assert_equal 1, persisted.length, 'whole loop-guard batch must reach settings_persist in one call'
+    assert_equal({ loop_guard_enabled: false, loop_guard_threshold: 42, loop_guard_similarity: 0.95 },
+                 persisted.first)
+    _s, _h, get_body = server.call(env_for('/control/settings'))
+    settings = JSON.parse(read_body(get_body))
+    assert_equal false, settings['loop_guard_enabled']
+    assert_equal 42, settings['loop_guard_threshold']
+    assert_equal 0.95, settings['loop_guard_similarity']
+  end
+
   def test_control_settings_loop_guard_persistence_failure_does_not_mutate
-    server = build_server(settings_persist: ->(_changes) { raise 'read-only' })
-    status, = server.call(env_for('/control/settings', method: 'PUT', body: JSON.generate(loop_guard_threshold: 42)))
+    server = build_server(settings_persist: ->(_changes) { raise Citri::Dashboard::Config::Error, 'read-only' })
+    status, _headers, body = server.call(env_for('/control/settings', method: 'PUT', body: JSON.generate(loop_guard_threshold: 42)))
     assert_equal 500, status
-    _status, _headers, body = server.call(env_for('/control/settings'))
-    assert_equal 15, JSON.parse(read_body(body))['loop_guard_threshold']
+    assert_equal({ 'error' => 'conf write failed', 'code' => 'conf_write_failed' }, JSON.parse(read_body(body)))
+    _status, _headers, get_body = server.call(env_for('/control/settings'))
+    settings = JSON.parse(read_body(get_body))
+    assert_equal true, settings['loop_guard_enabled']
+    assert_equal 15, settings['loop_guard_threshold']
+    assert_equal 0.9, settings['loop_guard_similarity']
   end
 
   def test_control_settings_put_without_json_is_415

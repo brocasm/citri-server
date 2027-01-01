@@ -381,4 +381,157 @@ class ConfigReaderTest < Minitest::Test
     assert_match(/cannot write|missing/i, err.message)
     assert_empty Dir.glob(File.join(@dir, '**', '*.tmp*'))
   end
+
+  # --- Phase 15 (R-66/R-67): atomic multi-key batch writer ---
+
+  def test_set_keys_replaces_and_inserts_multiple_keys_in_one_batch
+    conf = write_conf(full_conf + "CITRI_LOOP_GUARD_THRESHOLD='15'\n")
+
+    Citri::Dashboard::Config.set_keys(conf, [
+      ['CITRI_BUSY_STRICT', 'true'],
+      ['CITRI_LOOP_GUARD_ENABLED', 'false'],
+      ['CITRI_LOOP_GUARD_THRESHOLD', '42'],
+      ['CITRI_LOOP_GUARD_SIMILARITY', '0.95']
+    ])
+
+    values = Citri::Dashboard::Config.load(conf)
+    assert_equal 'true', values['CITRI_BUSY_STRICT']
+    assert_equal 'false', values['CITRI_LOOP_GUARD_ENABLED']
+    assert_equal '42', values['CITRI_LOOP_GUARD_THRESHOLD']
+    assert_equal '0.95', values['CITRI_LOOP_GUARD_SIMILARITY']
+
+    lines = File.read(conf).lines
+    threshold_at = lines.index { |l| l.include?('CITRI_LOOP_GUARD_THRESHOLD=') }
+    assert_equal "CITRI_LOOP_GUARD_THRESHOLD='42'", lines.fetch(threshold_at).chomp
+    assert_equal 1, lines.count { |l| l.include?('CITRI_LOOP_GUARD_THRESHOLD=') }, 'replaced in place, no duplicate'
+    assert_equal 1, lines.count { |l| l.include?('CITRI_BUSY_STRICT=') }, 'inserted exactly once'
+    # Unrelated lines keep their exact position and content.
+    assert_includes File.read(conf), "CITRI_USER='deploy'"
+    assert_includes File.read(conf), "CITRI_DIR='/home/deploy/citri-project/citri-dashboard'"
+    assert_empty Dir.glob(File.join(@dir, '**', '*.tmp*'))
+  end
+
+  def test_set_keys_commits_all_keys_with_a_single_rename
+    conf = write_conf(full_conf)
+
+    original = File.method(:rename)
+    renames = []
+    File.stub(:rename, lambda { |src, dst|
+      renames << [src, dst]
+      original.call(src, dst)
+    }) do
+      Citri::Dashboard::Config.set_keys(conf, [
+        ['CITRI_BUSY_STRICT', 'true'],
+        ['CITRI_AUTO_SWITCH', 'true'],
+        ['CITRI_LOOP_GUARD_ENABLED', 'false'],
+        ['CITRI_LOOP_GUARD_THRESHOLD', '42']
+      ])
+    end
+
+    assert_equal 1, renames.size, 'whole batch must commit with one tmp+rename'
+    values = Citri::Dashboard::Config.load(conf)
+    assert_equal 'true', values['CITRI_BUSY_STRICT']
+    assert_equal 'true', values['CITRI_AUTO_SWITCH']
+    assert_equal 'false', values['CITRI_LOOP_GUARD_ENABLED']
+    assert_equal '42', values['CITRI_LOOP_GUARD_THRESHOLD']
+    assert_empty Dir.glob(File.join(@dir, '**', '*.tmp*'))
+  end
+
+  def test_set_keys_write_or_rename_failure_leaves_conf_byte_identical_and_no_tmp
+    conf = write_conf(full_conf + "CITRI_LOOP_GUARD_THRESHOLD='15'\n")
+    original_body = File.read(conf)
+
+    # :write failure — only the tmp write raises; renames are unaffected.
+    original_write = File.method(:write)
+    err = nil
+    File.stub(:write, lambda { |path, content, **opts|
+      raise Errno::ENOSPC, 'No space left on device' if path.end_with?('.tmp')
+      original_write.call(path, content, **opts)
+    }) do
+      err = assert_raises(Citri::Dashboard::Config::Error) do
+        Citri::Dashboard::Config.set_keys(conf, [
+          ['CITRI_BUSY_STRICT', 'true'],
+          ['CITRI_LOOP_GUARD_THRESHOLD', '42']
+        ])
+      end
+    end
+    assert_match(/cannot write/, err.message)
+    assert_equal original_body, File.read(conf), 'write failure must leave the conf byte-identical'
+    assert_empty Dir.glob(File.join(@dir, '**', '*.tmp*')), 'write failure must leave no tmp file'
+
+    # :rename failure — the tmp write succeeds, the commit fails.
+    err = nil
+    File.stub(:rename, lambda { |_src, _dst|
+      raise Errno::ENOSPC, 'No space left on device'
+    }) do
+      err = assert_raises(Citri::Dashboard::Config::Error) do
+        Citri::Dashboard::Config.set_keys(conf, [
+          ['CITRI_BUSY_STRICT', 'true'],
+          ['CITRI_LOOP_GUARD_THRESHOLD', '42']
+        ])
+      end
+    end
+    assert_match(/cannot write/, err.message)
+    assert_equal original_body, File.read(conf), 'rename failure must leave the conf byte-identical'
+    assert_empty Dir.glob(File.join(@dir, '**', '*.tmp*')), 'rename failure must leave no tmp file'
+  end
+
+  def test_set_keys_refuses_unknown_key_missing_conf_and_empty_batch
+    conf = write_conf(full_conf + "CITRI_LOOP_GUARD_THRESHOLD='15'\n")
+    original_body = File.read(conf)
+
+    # Unknown key: validation happens BEFORE any write for the WHOLE batch —
+    # the valid first pair must not be applied either.
+    err = assert_raises(Citri::Dashboard::Config::Error) do
+      Citri::Dashboard::Config.set_keys(conf, [
+        ['CITRI_BUSY_STRICT', 'true'],
+        ['CITRI_NOPE', 'x']
+      ])
+    end
+    assert_match(/unknown key CITRI_NOPE/, err.message)
+    assert_equal original_body, File.read(conf)
+    assert_empty Dir.glob(File.join(@dir, '**', '*.tmp*'))
+
+    # Missing conf: clean refusal, same message shape as set_key.
+    missing = File.join(@dir, 'no-dir', 'server.conf')
+    err = assert_raises(Citri::Dashboard::Config::Error) do
+      Citri::Dashboard::Config.set_keys(missing, [['CITRI_BUSY_STRICT', 'true']])
+    end
+    assert_match(/cannot write|missing/i, err.message)
+    assert_empty Dir.glob(File.join(@dir, '**', '*.tmp*'))
+
+    # Empty batch: no-op, no read/write/rename, no error.
+    renames = []
+    original_rename = File.method(:rename)
+    File.stub(:rename, lambda { |src, dst|
+      renames << [src, dst]
+      original_rename.call(src, dst)
+    }) do
+      assert_nil Citri::Dashboard::Config.set_keys(conf, [])
+    end
+    assert_equal 0, renames.size
+    assert_equal original_body, File.read(conf)
+  end
+
+  # Characterization / contract lock (R-67: single-key atomicity preserved for
+  # the controls path). RED is NOT observable: this passes on unmodified code.
+  def test_set_key_single_key_uses_one_rename_and_leaves_other_keys_untouched
+    conf = write_conf(full_conf + "CITRI_BUSY_STRICT='false'\nCITRI_AUTO_SWITCH=''\n")
+    before = File.read(conf)
+
+    original = File.method(:rename)
+    renames = []
+    File.stub(:rename, lambda { |src, dst|
+      renames << [src, dst]
+      original.call(src, dst)
+    }) do
+      Citri::Dashboard::Config.set_key(conf, 'CITRI_BUSY_STRICT', 'true')
+    end
+
+    assert_equal 1, renames.size
+    assert_equal 'true', Citri::Dashboard::Config.load(conf)['CITRI_BUSY_STRICT']
+    assert_includes File.read(conf), "CITRI_AUTO_SWITCH=''"
+    assert_includes File.read(conf), "CITRI_DIR='/home/deploy/citri-project/citri-dashboard'"
+    refute_equal before, File.read(conf)
+  end
 end

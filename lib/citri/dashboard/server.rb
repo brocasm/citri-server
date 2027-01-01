@@ -1040,16 +1040,16 @@ module Citri
         default_engine = conf.fetch('CITRI_AUTOUP_BACKENDS', '').to_s.split(',').map(&:strip).reject(&:empty?).first
         persist = if conf_path
                   ->(changes) {
-                    # ponytail: Config.set_key is atomic per key, not per batch —
-                    # a failure on a later key leaves earlier keys written while
-                    # memory stays unchanged; upgrade path is a multi-key atomic
-                    # rewrite if partial conf writes matter.
-                    Config.set_key(conf_path, 'CITRI_BUSY_STRICT', changes[:busy_strict] ? 'true' : 'false') if changes.key?(:busy_strict)
-                    Config.set_key(conf_path, 'CITRI_AUTO_SWITCH', changes[:auto_switch] ? 'true' : 'false') if changes.key?(:auto_switch)
-                    Config.set_key(conf_path, 'CITRI_AUTOUP_BACKENDS', changes[:default_engine]) if changes.key?(:default_engine)
-                    Config.set_key(conf_path, 'CITRI_LOOP_GUARD_ENABLED', changes[:loop_guard_enabled] ? 'true' : 'false') if changes.key?(:loop_guard_enabled)
-                    Config.set_key(conf_path, 'CITRI_LOOP_GUARD_THRESHOLD', changes[:loop_guard_threshold].to_s) if changes.key?(:loop_guard_threshold)
-                    Config.set_key(conf_path, 'CITRI_LOOP_GUARD_SIMILARITY', changes[:loop_guard_similarity].to_s) if changes.key?(:loop_guard_similarity)
+                    # Batch staged and committed with a single tmp+rename so a
+                    # failure leaves the conf and the runtime untouched.
+                    updates = []
+                    updates << ['CITRI_BUSY_STRICT', changes[:busy_strict] ? 'true' : 'false'] if changes.key?(:busy_strict)
+                    updates << ['CITRI_AUTO_SWITCH', changes[:auto_switch] ? 'true' : 'false'] if changes.key?(:auto_switch)
+                    updates << ['CITRI_AUTOUP_BACKENDS', changes[:default_engine]] if changes.key?(:default_engine)
+                    updates << ['CITRI_LOOP_GUARD_ENABLED', changes[:loop_guard_enabled] ? 'true' : 'false'] if changes.key?(:loop_guard_enabled)
+                    updates << ['CITRI_LOOP_GUARD_THRESHOLD', changes[:loop_guard_threshold].to_s] if changes.key?(:loop_guard_threshold)
+                    updates << ['CITRI_LOOP_GUARD_SIMILARITY', changes[:loop_guard_similarity].to_s] if changes.key?(:loop_guard_similarity)
+                    Config.set_keys(conf_path, updates)
                   }
         end
         Citri::Router::Server.new(catalog: catalog, supervisor: supervisor, dashboard: dashboard,
