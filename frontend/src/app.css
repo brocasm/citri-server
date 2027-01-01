@@ -192,13 +192,35 @@ html[data-theme="light"] {
   .queue-drop.queued {
     fill: var(--muted); stroke: var(--muted); opacity: 0.55;
   }
-  .wip-frost { position: relative; }
-  .wip-frost::after {
-    content: ''; position: absolute; inset: 0;
-    backdrop-filter: blur(2px); background: rgba(120,180,255,0.12);
-    opacity: 0; transition: opacity 300ms ease; pointer-events: none;
+  /* WIP cold-prefill frost: crystalline facets + edge frost creeping inward
+     + slow sheen sweep + frosted rim (replaces the flat blur veil).
+     The sheen is frozen off-canvas by the global prefers-reduced-motion rule. */
+  .wip-frost {
+    position: relative; overflow: hidden;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 30%, transparent),
+                inset 0 0 26px color-mix(in srgb, var(--info) 10%, transparent);
   }
-  .wip-frost::after { opacity: 1; }
+  .wip-frost::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    backdrop-filter: blur(2px) saturate(1.15);
+    background:
+      conic-gradient(from 200deg at 16% 12%,
+        transparent 0deg 36deg, color-mix(in srgb, var(--info) 13%, transparent) 36deg 62deg,
+        transparent 62deg 128deg, color-mix(in srgb, var(--info) 7%, transparent) 128deg 148deg, transparent 148deg),
+      conic-gradient(from 20deg at 84% 86%,
+        transparent 0deg 54deg, color-mix(in srgb, var(--info) 10%, transparent) 54deg 84deg,
+        transparent 84deg 170deg, color-mix(in srgb, var(--info) 6%, transparent) 170deg 196deg, transparent 196deg),
+      radial-gradient(130% 100% at 50% 50%,
+        transparent 52%, color-mix(in srgb, var(--info) 5%, transparent) 68%, color-mix(in srgb, var(--info) 16%, transparent) 100%),
+      linear-gradient(115deg, transparent 38%, color-mix(in srgb, var(--info) 22%, transparent) 46%, color-mix(in srgb, var(--info) 9%, transparent) 52%, transparent 60%);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 300% 100%;
+    background-position: 0 0, 0 0, 0 0, 0 0;
+    animation: frost-sheen 5.5s linear infinite;
+  }
+  @keyframes frost-sheen {
+    from { background-position: 0 0, 0 0, 0 0, 0 0; }
+    to { background-position: 0 0, 0 0, 0 0, 100% 0; }
+  }
   .wip-body { display: flex; gap: 16px; align-items: stretch; }
   .citri-col {
     flex: 0 0 190px; display: flex; flex-direction: column; align-items: center;

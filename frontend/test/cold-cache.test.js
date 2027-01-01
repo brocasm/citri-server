@@ -15,5 +15,11 @@ test('WIP card frosts only during cold-cache prefill', () => {
   assert.match(liveView, /isColdRow\(live\)/);
   assert.match(liveView, /live && live\.busy && live\.state === 'prefill' && isColdRow\(live\)/);
   assert.match(liveView, /class=\{activeCold \? 'card wip-frost' : 'card'\}/);
-  assert.match(appCss, /\.wip-frost::after\s*\{[^}]*backdrop-filter:\s*blur\(2px\);[^}]*transition:\s*opacity 300ms ease;/s);
+  // Frost contract: frosted-glass overlay (blur) + themed cold layers that
+  // adapt to both palettes (color-mix on --info), sheen animation, frosted rim.
+  assert.match(appCss, /\.wip-frost::after\s*\{[^}]*backdrop-filter:\s*blur\(2px\) saturate\(1\.15\);/s);
+  assert.match(appCss, /\.wip-frost::after\s*\{[^}]*conic-gradient\(/s);
+  assert.match(appCss, /\.wip-frost::after\s*\{[^}]*color-mix\(in srgb, var\(--info\)[^)]*\)/s);
+  assert.match(appCss, /\.wip-frost\s*\{[^}]*box-shadow:[^}]*color-mix\(in srgb, var\(--info\)/s);
+  assert.match(appCss, /@keyframes frost-sheen\s*\{/);
 });
