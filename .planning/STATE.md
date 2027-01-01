@@ -93,3 +93,11 @@ last_activity_desc: Phase 13 recorder/live-contract merged on dev; Phase 14 plan
 ## Phase 15 — Settings batch atomicity (Planning 2027-01-01)
 - Scope: R-66 batch write path (prefer stage-all-then-commit), R-67 partial-failure tests. Context: .planning/phases/15-settings-atomicity/15-CONTEXT.md.
 - Worktree: .worktrees/phase15-settings on feat/phase15-settings (base ad24357).
+
+## Phase 15 — Settings batch atomicity (Completed 2027-01-01)
+- Merged on dev (2c09046). Plan checked (PASSED after 1 revision), executed TDD (7c0a93f, a1bb3b8, b8987ce), reviewed APPROVE WITH NOTES (0 blockers, 1 WARNING — test redesign recorded as SUMMARY deviation 3; Gemfile.lock residue reverted).
+- Independent verification on merged dev: config 30/225, server 127/549, router 94/542 — all green. set_key byte-identical (zero deleted lines in config.rb diff). Worktree + branch cleaned.
+
+## Phase 16 — Static route hardening + docs reconciliation (Planning 2027-01-01)
+- Scope: R-68 static route hardening (extensionless .html resolution, null-byte rescue, containment preserved), R-69 docs reconciliation of six conflicting docs (public-docs doctrine: no Gitea/private infra). Context: .planning/phases/16-static-route-docs/16-CONTEXT.md.
+- Worktree: .worktrees/phase16-static-route on feat/phase16-static-route (base 2c09046).
