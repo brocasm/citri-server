@@ -9,6 +9,11 @@ module Citri
     # all relay behavior and the ingress/egress instances own bounded windows.
     module LoopGuard
       LOOP_MESSAGE = '[loop-guard] Détection de requêtes similaires répétées. Pensez à varier votre approche.'
+      # Issue #31: only the current turn's user message(s) + the most recent
+      # assistant message feed the fingerprint. System prompts, re-injected
+      # history and tool results are near-identical across turns and would
+      # dominate Jaccard — the false-positive source.
+      TURN_ROLES = %w[user assistant].freeze
       Stopped = Class.new(StandardError)
       TOOL_WINDOW = 10
       TOOL_REPS = 3
@@ -29,15 +34,26 @@ module Citri
           @threshold = threshold.to_i
           @similarity = similarity.to_f
           @window = []
+          @state = 'idle'
         end
 
         def fingerprint(body)
           parsed = JSON.parse(body)
           return nil unless parsed.is_a?(Hash) && parsed['messages'].is_a?(Array)
 
-          text = parsed['messages'].filter_map do |message|
-            next unless message.is_a?(Hash)
-
+          messages = parsed['messages'].select { |message| message.is_a?(Hash) && TURN_ROLES.include?(message['role']) }
+          # Current turn = the last user message plus the most recent assistant
+          # message before it (and any assistant output after it). Everything
+          # older is re-injected history — near-identical across turns, and the
+          # false-positive source (issue #31).
+          last_user = messages.rindex { |message| message['role'] == 'user' }
+          if last_user.nil?
+            messages = []
+          else
+            start = last_user.positive? && messages[last_user - 1]['role'] == 'assistant' ? last_user - 1 : last_user
+            messages = messages[start..]
+          end
+          text = messages.filter_map do |message|
             content = message['content']
             case content
             when String then content
@@ -58,9 +74,21 @@ module Citri
           guarded = similars + 1 >= @threshold
           @window << current
           @window.shift while @window.size > @threshold
+          @state = guarded ? 'triggered' : (similars.positive? ? 'warning' : 'idle')
           guarded
         rescue StandardError
           false
+        end
+
+        # :idle | :warning | :triggered — warning = monitored, similarity
+        # rising, not yet triggered. Issue #31.
+        def state
+          @state || 'idle'
+        end
+
+        # Which detector owns this state — 'ingress' or 'egress' (issue #31).
+        def mode
+          'ingress'
         end
 
         def annotate(body)
@@ -75,6 +103,7 @@ module Citri
 
         def reset
           @window.clear
+          @state = 'idle'
         end
       end
 
@@ -83,6 +112,7 @@ module Citri
           @text_tokens = []
           @tool_calls = []
           @stopped = false
+          @state = 'idle'
         end
 
         def feed(text_chunk)
@@ -108,6 +138,18 @@ module Citri
           @text_tokens.clear
           @tool_calls.clear
           @stopped = false
+          @state = 'idle'
+        end
+
+        # :idle | :triggered for egress (no intermediate warning state: the
+        # detectors only trip). Issue #31.
+        def state
+          @stopped ? 'triggered' : 'idle'
+        end
+
+        # Which detector owns this state — 'ingress' or 'egress' (issue #31).
+        def mode
+          'egress'
         end
 
         private

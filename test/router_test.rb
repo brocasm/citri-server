@@ -499,9 +499,11 @@ class RouterTest < Minitest::Test
     server = build_server(supervisor: supervisor, server_handler: bridge)
     status, _headers, body = server.call(env_for('/control/status'))
     assert_equal 200, status
+    # HF17 adds `queued`, P5-D9 `publisher_reachable`, issue #31 `loop_guard`.
     assert_equal({ 'ok' => true, 'action' => 'status', 'backends' => [], 'queued' => 0,
                    'publisher_reachable' => false, 'metrics_backend' => nil,
-                   'serving_backend' => nil, 'metrics_backend_mismatch' => false },
+                   'serving_backend' => nil, 'metrics_backend_mismatch' => false,
+                   'loop_guard' => { 'enabled' => true, 'ingress' => 'idle', 'egress' => 'idle' } },
                   JSON.parse(read_body(body)))
   end
 
@@ -539,10 +541,11 @@ class RouterTest < Minitest::Test
     server = build_server(supervisor: supervisor, server_handler: bridge)
     status, _headers, body = server.call(env_for('/control/status'))
     assert_equal 200, status
-    # HF17 adds `queued` and P5-D9 adds `publisher_reachable` on top of the untouched payload.
+    # HF17 adds `queued`, P5-D9 `publisher_reachable`, issue #31 `loop_guard`.
     assert_equal({ 'ok' => true, 'action' => 'status', 'backends' => [], 'queued' => 0,
                    'publisher_reachable' => false, 'metrics_backend' => nil,
-                   'serving_backend' => nil, 'metrics_backend_mismatch' => false },
+                   'serving_backend' => nil, 'metrics_backend_mismatch' => false,
+                   'loop_guard' => { 'enabled' => true, 'ingress' => 'idle', 'egress' => 'idle' } },
                   JSON.parse(read_body(body)))
   end
 
@@ -1245,6 +1248,46 @@ class RouterTest < Minitest::Test
     server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
     annotated = JSON.parse(forwarder.calls.last[:body])
     assert_equal({ 'role' => 'system', 'content' => Citri::Router::LoopGuard::LOOP_MESSAGE }, annotated['messages'].last)
+  end
+
+  def test_control_status_exposes_loop_guard_state_enabled_and_per_mode
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'muse', 'unit' => 'citri-muse.service', 'state' => 'active', 'active' => true }] }
+    end
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, server_handler: bridge,
+                          loop_guard_enabled: true, loop_guard_threshold: 3, loop_guard_similarity: 0.9)
+    status, _headers, body = server.call(env_for('/control/status'))
+    assert_equal 200, status
+    parsed = JSON.parse(read_body(body))
+    guard = parsed['loop_guard']
+    assert_kind_of Hash, guard, '/control/status must expose loop_guard state (issue #31)'
+    assert_equal true, guard['enabled']
+    assert_equal 'idle', guard['ingress']
+    assert_equal 'idle', guard['egress']
+
+    raw = JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'same prompt' }])
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
+    _status, _headers, body = server.call(env_for('/control/status'))
+    guard = JSON.parse(read_body(body))['loop_guard']
+    assert_equal 'idle', guard['ingress'], 'first turn: nothing similar in window yet'
+
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
+    _status, _headers, body = server.call(env_for('/control/status'))
+    guard = JSON.parse(read_body(body))['loop_guard']
+    assert_equal 'warning', guard['ingress'], 'one similar turn in window => monitored, not yet triggered'
+
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
+    _status, _headers, body = server.call(env_for('/control/status'))
+    guard = JSON.parse(read_body(body))['loop_guard']
+    assert_equal 'triggered', guard['ingress'], 'threshold reached => triggered'
+
+    egress = server.instance_variable_get(:@loop_guard_egress)
+    3.times { egress.feed(JSON.generate(choices: [{ delta: { tool_calls: [{ function: { name: 'lookup', arguments: '{}' } }] } }])) }
+    _status, _headers, body = server.call(env_for('/control/status'))
+    guard = JSON.parse(read_body(body))['loop_guard']
+    assert_equal 'triggered', guard['egress'], 'egress reports its own triggered state'
   end
 
   def test_loop_guard_ingress_disabled_does_not_annotate_or_feed_window
