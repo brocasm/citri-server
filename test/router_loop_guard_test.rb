@@ -79,6 +79,28 @@ class RouterLoopGuardTest < Minitest::Test
     assert_equal 'egress', LoopGuard::Egress.new.mode
   end
 
+  def test_triggered_state_latches_per_mode
+    ingress = LoopGuard::Ingress.new(threshold: 3, similarity: 0.9)
+    2.times { refute ingress.check(body) }
+    assert ingress.check(body)
+    assert_equal 'triggered', ingress.state, 'threshold reached => triggered'
+    # Issue #31: "triggered once fired" — a differing turn must not walk the
+    # state back down (window shift or differing fingerprint).
+    refute ingress.check(JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'a completely different question' }]))
+    assert_equal 'triggered', ingress.state, 'triggered latches: a differing turn does not downgrade'
+    refute ingress.check(JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'yet another distinct prompt' }]))
+    assert_equal 'triggered', ingress.state, 'still latched after further differing turns'
+
+    egress = LoopGuard::Egress.new
+    assert_equal 'idle', egress.state
+    egress.mark_stopped
+    assert_equal 'triggered', egress.state, 'mark_stopped records the stop (observability wiring, issue #31)'
+    assert_equal :stop, egress.feed(tool_chunk), 'a marked-stopped egress keeps reporting :stop'
+    assert_equal 'triggered', egress.state, 'egress triggered latches too'
+    egress.reset
+    assert_equal 'idle', egress.state, 'reset is the only way back to idle'
+  end
+
   def test_ingress_with_no_qualifying_turn_message_does_not_guard
     ingress = LoopGuard::Ingress.new(threshold: 2, similarity: 0.9)
     system_only = JSON.generate(messages: [{ role: 'system', content: 'static prompt' }])

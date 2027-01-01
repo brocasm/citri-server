@@ -500,15 +500,16 @@ module Citri
         if body.respond_to?(:call)
           [status, headers, Kernel.proc do |out|
             begin
-              body.call(LoopGuard::LoopGuardSink.new(out, detector))
+              body.call(LoopGuard::LoopGuardSink.new(out, detector, @loop_guard_egress))
             rescue LoopGuard::Stopped
               nil
             end
           end]
         elsif body.is_a?(Array)
-          return result unless detector.feed(body.join) == :stop
-
-          warn('citri-server: loop guard stopped a repeated engine response')
+          if detector.feed(body.join) == :stop
+            warn('citri-server: loop guard stopped a repeated engine response')
+            @loop_guard_egress.mark_stopped
+          end
           result
         else
           result

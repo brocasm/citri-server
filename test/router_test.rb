@@ -1282,12 +1282,37 @@ class RouterTest < Minitest::Test
     _status, _headers, body = server.call(env_for('/control/status'))
     guard = JSON.parse(read_body(body))['loop_guard']
     assert_equal 'triggered', guard['ingress'], 'threshold reached => triggered'
+  end
 
-    egress = server.instance_variable_get(:@loop_guard_egress)
-    3.times { egress.feed(JSON.generate(choices: [{ delta: { tool_calls: [{ function: { name: 'lookup', arguments: '{}' } }] } }])) }
+  # Issue #31 finding 1: egress state must be observable by driving a real
+  # forwarded response — no instance_variable_get poking of the detector.
+  def test_control_status_egress_state_reflects_a_real_forwarded_stream_stop
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'muse', 'unit' => 'citri-muse.service', 'state' => 'active', 'active' => true }] }
+    end
+    chunk = JSON.generate(choices: [{ delta: { tool_calls: [{ function: { name: 'lookup', arguments: '{}' } }] } }])
+    frame = "data: #{chunk}\n\n"
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'text/event-stream' },
+                                   ->(out) { 3.times { out.write(frame) } }])
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, server_handler: bridge, forwarder: forwarder, loop_guard_enabled: true)
+    _status, _headers, relay = server.call(env_for('/v1/chat/completions', method: 'POST', body: JSON.generate(model: 'muse')))
+    out = FakeStream.new
+    relay.call(out)
+    assert_equal 1, out.writes.count { |data| data.include?('data: [DONE]') }, 'stream was stopped by the guard'
+
     _status, _headers, body = server.call(env_for('/control/status'))
     guard = JSON.parse(read_body(body))['loop_guard']
-    assert_equal 'triggered', guard['egress'], 'egress reports its own triggered state'
+    assert_equal 'triggered', guard['egress'], 'egress stop on a real forwarded stream is observable on /control/status'
+
+    # Latch: an ordinary forwarded request after the stop must not walk the
+    # state back to idle. The guard latches, so the per-request detector
+    # never trips again; the stream relays untouched.
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: JSON.generate(model: 'muse')))
+    _status, _headers, body = server.call(env_for('/control/status'))
+    guard = JSON.parse(read_body(body))['loop_guard']
+    assert_equal 'triggered', guard['egress'], 'egress triggered latches (issue #31: triggered once fired)'
   end
 
   def test_loop_guard_ingress_disabled_does_not_annotate_or_feed_window

@@ -35,6 +35,7 @@ module Citri
           @similarity = similarity.to_f
           @window = []
           @state = 'idle'
+          @triggered = false
         end
 
         def fingerprint(body)
@@ -74,7 +75,15 @@ module Citri
           guarded = similars + 1 >= @threshold
           @window << current
           @window.shift while @window.size > @threshold
-          @state = guarded ? 'triggered' : (similars.positive? ? 'warning' : 'idle')
+          if guarded
+            # Issue #31: "triggered once fired" — latch; only reset clears it.
+            @state = 'triggered'
+            @triggered = true
+          elsif @triggered
+            nil # latched: a differing turn does not walk the state down
+          else
+            @state = similars.positive? ? 'warning' : 'idle'
+          end
           guarded
         rescue StandardError
           false
@@ -104,6 +113,7 @@ module Citri
         def reset
           @window.clear
           @state = 'idle'
+          @triggered = false
         end
       end
 
@@ -112,7 +122,6 @@ module Citri
           @text_tokens = []
           @tool_calls = []
           @stopped = false
-          @state = 'idle'
         end
 
         def feed(text_chunk)
@@ -138,13 +147,20 @@ module Citri
           @text_tokens.clear
           @tool_calls.clear
           @stopped = false
-          @state = 'idle'
         end
 
         # :idle | :triggered for egress (no intermediate warning state: the
         # detectors only trip). Issue #31.
         def state
           @stopped ? 'triggered' : 'idle'
+        end
+
+        # Issue #31 observability: the router keeps one detector for the
+        # /control/status payload; per-request detectors report their stop
+        # back here so the state is observable (finding 1).
+        def mark_stopped
+          @stopped = true
+          nil
         end
 
         # Which detector owns this state — 'ingress' or 'egress' (issue #31).
@@ -246,9 +262,10 @@ module Citri
       end
 
       class LoopGuardSink
-        def initialize(out, detector)
+        def initialize(out, detector, observer = nil)
           @out = out
           @detector = detector
+          @observer = observer
           @stopped = false
         end
 
@@ -262,6 +279,10 @@ module Citri
           end
           return @out.write(chunk) unless stopped
 
+          # Issue #31 finding 1: report the stop to the router-level detector
+          # so /control/status can observe it (the per-request detector owns
+          # the stream; the instance detector is only the observable).
+          @observer&.mark_stopped
           @out.write("data: #{JSON.generate('choices' => [{ 'delta' => {}, 'finish_reason' => 'stop' }])}\n\n")
           @out.write("data: [DONE]\n\n")
           @stopped = true
