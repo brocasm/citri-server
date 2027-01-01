@@ -69,11 +69,21 @@ test('+page.svelte passes controls to InfoView', () => {
 
 // --- 09-05: update progress panel (static source assertions, 08-05 precedent) ---
 
+// Phase 17 (B8-S4): the phase line goes through updatePhaseSummary (total
+// duration vs since-failure); fmtUptime/updatePhaseLabel no longer imported.
 test('09-05: InfoView imports the update progress helpers from derive.js', () => {
   const importLine = view.match(/import\s*\{[^}]*\}\s*from\s*'#lib\/derive\.js'/) || '';
-  for (const name of ['updateStepLabel', 'updatePhaseLabel', 'fmtUptime', 'timeLabel', 'EM_DASH']) {
+  for (const name of ['updateStepLabel', 'updatePhaseSummary', 'timeLabel', 'EM_DASH']) {
     assert.ok(String(importLine).includes(name), `derive import line missing ${name}`);
   }
+  assert.ok(!String(importLine).includes('updatePhaseLabel'), 'updatePhaseLabel must be removed from imports');
+  assert.ok(!String(importLine).includes('fmtUptime'), 'fmtUptime must be removed from imports');
+});
+
+test('17-04: phase line uses updatePhaseSummary and journal lines carry the gem', () => {
+  assert.ok(view.includes('{updatePhaseSummary(updateBlock)}'), 'phase line must render updatePhaseSummary(updateBlock)');
+  assert.ok(!view.includes('Phase: {updatePhaseLabel(updateBlock.phase)}'), 'old ambiguous phase line must be gone');
+  assert.ok(view.includes('e.gem'), 'journal lines must render the entry gem');
 });
 
 test('09-05: InfoView derives the update block, journal and log tail from controls.data', () => {

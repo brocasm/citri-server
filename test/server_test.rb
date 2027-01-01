@@ -819,8 +819,10 @@ class ServerDaemonTest < Minitest::Test
       Array(@steps).each { |(gem, step, detail)| on_step&.call(gem, step, detail) }
       @block&.pop if @block
       raise @raise_error if @raise_error
-      # Fake success path: emit `ready` like a real Updater would.
-      on_step&.call('citri', 'ready', nil) if @steps && @block.nil? && !@raise_error
+      # Fake success path: emit `ready` like a real Updater would — only when
+      # the canned result is a success (a real Updater returns immediately on
+      # failure, never emitting `ready` after a `failed` step).
+      on_step&.call('citri', 'ready', nil) if @steps && @block.nil? && !@raise_error && @result.is_a?(Hash) && @result[:ok]
       @result
     end
   end
@@ -993,7 +995,9 @@ class ServerDaemonTest < Minitest::Test
     end
   end
 
-  def test_update_failure_reports_update_failed_without_restart
+  # Phase 17 (B8-S2/S3): a failure with zero installs names the element and
+  # the code, carries no restart/installed keys, and fires no restart.
+  def test_update_failure_without_installs_reports_failed_without_restart
     updater = FakeUpdater.new(result: { ok: false, installed: [],
                                         failed: { gem: 'citri', code: 'checksum_mismatch' } })
     restarts = []
@@ -1003,12 +1007,108 @@ class ServerDaemonTest < Minitest::Test
       assert_equal false, reply['ok']
       assert_equal 'update_failed', reply['code']
       assert_equal 'update failed: citri (checksum_mismatch)', reply['error']
-      assert_empty restarts, 'no restart on failure'
+      assert_equal({ 'gem' => 'citri', 'code' => 'checksum_mismatch' }, reply['failed'])
+      refute reply.key?('restart'), 'no restart key without installs'
+      refute reply.key?('installed'), 'no installed key without installs'
+      sleep 0.1
+      assert_empty restarts, 'no restart on failure without installs'
       entry = last_audit
       assert_equal 'update_failed', entry['code']
       assert_equal 'error', entry['result']
-      assert_includes entry['error'], 'citri: checksum_mismatch'
+      assert_equal 'citri: checksum_mismatch', entry['error']
+      assert_equal Citri::Dashboard::Server::AUDIT_KEYS.sort, entry.keys.sort
       refute_includes JSON.generate(entry), TOKEN
+      refute_includes JSON.generate(entry), 'http'
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # Phase 17 (B8-S3 / PO-D2): >=1 gem installed + another failed -> restart is
+  # still scheduled (fire-once after the reply), and the reply carries
+  # ok:false + restart:true + installed + failed:{gem, code, reason}.
+  def test_update_partial_failure_restarts_after_reply_and_reports_installed_and_failed
+    updater = FakeUpdater.new(result: {
+      ok: false,
+      installed: [{ gem: 'citri-server', version: '0.1.14' }, { gem: 'citri', version: '0.2.6' }],
+      failed: { gem: 'qwen4', code: 'metadata_failed', reason: 'http_404' }
+    })
+    restarts = []
+    daemon, thread, socket = update_daemon(updater: updater, restarts: restarts)
+    begin
+      reply = request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      assert_equal false, reply['ok']
+      assert_equal 'update_failed', reply['code']
+      assert_equal 'update failed: qwen4 (metadata_failed)', reply['error']
+      assert_equal true, reply['restart']
+      assert_equal [{ 'gem' => 'citri-server', 'version' => '0.1.14' },
+                    { 'gem' => 'citri', 'version' => '0.2.6' }], reply['installed']
+      assert_equal({ 'gem' => 'qwen4', 'code' => 'metadata_failed', 'reason' => 'http_404' },
+                   reply['failed'])
+      sleep 0.1
+      assert_equal [1], restarts, 'partial restart fires exactly once after the reply'
+      entry = last_audit
+      assert_equal 'update_failed', entry['code']
+      assert_equal 'qwen4: metadata_failed', entry['error']
+      refute_includes JSON.generate(entry), TOKEN
+      refute_includes JSON.generate(entry), 'http'
+      log = @logger.string
+      assert_match(/update failed gem=qwen4 code=metadata_failed reason=http_404 duration_ms=\d+/, log,
+                   "partial-failure outcome line missing:\n#{log}")
+      assert_match(/partial_restart/, log, 'partial restart marker missing from the log')
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # Phase 17 (B8-S2): the daemon no longer duplicates the `failed` entry the
+  # updater already emitted, and synthesizes log_tail when no log: is given.
+  def test_update_partial_failure_journal_dedupes_failed_and_synthesizes_log_tail
+    updater = FakeUpdater.new(
+      steps: [['citri-server', 'verifying', 'same cur=0.1.14 tgt=0.1.14 sha=59f762e66539'],
+              ['qwen4', 'failed', 'metadata_failed (http_404)']],
+      result: { ok: false, installed: [{ gem: 'citri-server', version: '0.1.14' }],
+                failed: { gem: 'qwen4', code: 'metadata_failed', reason: 'http_404' } }
+    )
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      update = status['update']
+      refute_nil update
+      assert_equal 'failed', update['phase']
+      assert_equal 1, update['journal'].count { |e| e['step'] == 'failed' },
+                   'failed entry must not be duplicated'
+      failed_entries = update['journal'].select { |e| e['step'] == 'failed' }
+      assert_equal({ 'step' => 'failed', 'gem' => 'qwen4', 'detail' => 'metadata_failed (http_404)' },
+                   failed_entries.last.reject { |k, _| k == 'ts' })
+      verifying = update['journal'].find { |e| e['step'] == 'verifying' }
+      refute_nil verifying
+      assert_equal 'citri-server', verifying['gem'], 'journal entries carry the gem name'
+      assert_equal 'qwen4: metadata_failed (http_404)', update['log_tail']
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # Phase 17 (B8-S2): when the updater emitted no `failed` step, the daemon
+  # appends one (gem + code (reason)) and synthesizes the tail.
+  def test_update_failure_adds_failed_entry_when_updater_emitted_none
+    updater = FakeUpdater.new(result: { ok: false, installed: [],
+                                        failed: { gem: 'qwen4', code: 'metadata_failed', reason: 'timeout' } })
+    daemon, thread, socket = update_daemon(updater: updater)
+    begin
+      request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
+      update = status['update']
+      refute_nil update
+      last = update['journal'].last
+      assert_equal({ 'step' => 'failed', 'gem' => 'qwen4', 'detail' => 'metadata_failed (timeout)' },
+                   last.reject { |k, _| k == 'ts' })
+      assert_equal 'qwen4: metadata_failed (timeout)', update['log_tail']
     ensure
       daemon.stop
       thread&.kill
@@ -1126,17 +1226,84 @@ class ServerDaemonTest < Minitest::Test
       assert_operator update['phase_elapsed'], :<=, Time.now.to_i - update['phase_since']
       assert_operator update['journal'].size, :>, 0
       assert_equal 'installing', update['journal'].first['step']
+      # Phase 17 (B8-S4): `duration` is seconds since the update started.
+      assert_equal 64, Citri::Dashboard::Server::UPDATE_JOURNAL_MAX
+      assert_kind_of Integer, update['duration']
+      assert_operator update['duration'], :>=, 0
+      # Phase 17 (B8-S1): journal entries carry `gem`.
+      assert_equal %w[ts step gem detail], update['journal'].first.keys
+      assert_nil update['journal'].first['gem']
       gate.push(:done)
       post.join(5)
       assert_equal true, done_reply['ok']
       status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
       refute_nil status['update']
       assert_equal 'done', status['update']['phase']
+      assert_kind_of Integer, status['update']['duration']
+      assert_operator status['update']['duration'], :>=, 0
+      assert_operator status['update']['duration'], :>=, update['duration']
       refute status['update'].key?('log_tail')
+      # steps emitted via FakeUpdater carry the gem name in the journal
+      gemful = status['update']['journal'].select { |e| e['step'] == 'fetching' || e['step'] == 'ready' }
+      refute_empty gemful
+      gemful.each { |e| assert_equal 'citri', e['gem'] }
     ensure
       daemon.stop
       thread&.kill
       post&.kill
+    end
+  end
+
+  # Phase 17 (B8-S3): success where every gem was already identical does NOT
+  # restart — there is nothing new to activate.
+  def test_update_success_with_only_unchanged_does_not_restart
+    updater = FakeUpdater.new(result: { ok: true, installed: [],
+                                        unchanged: [{ gem: 'citri-server', version: '0.2.1' }] })
+    restarts = []
+    daemon, thread, socket = update_daemon(updater: updater, restarts: restarts)
+    begin
+      reply = request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      assert_equal true, reply['ok']
+      assert_equal false, reply['restart']
+      assert_equal [], reply['installed']
+      assert_equal [{ 'gem' => 'citri-server', 'version' => '0.2.1' }], reply['unchanged']
+      sleep 0.1
+      assert_empty restarts, 'no restart when nothing was installed'
+      log = @logger.string
+      assert_match(/update ok duration_ms=\d+ installed=/, log,
+                   "success outcome line missing:\n#{log}")
+      assert_match(/unchanged=citri-server@0\.2\.1/, log,
+                   "unchanged list missing from the outcome line:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
+    end
+  end
+
+  # Phase 17 (B8-S3): installed + unchanged together -> restart true, both
+  # arrays in the reply, unchanged list in the outcome log line.
+  def test_update_success_with_installed_and_unchanged_reports_both
+    updater = FakeUpdater.new(result: {
+      ok: true,
+      installed: [{ gem: 'citri', version: '0.2.6' }],
+      unchanged: [{ gem: 'citri-server', version: '0.2.1' }]
+    })
+    restarts = []
+    daemon, thread, socket = update_daemon(updater: updater, restarts: restarts)
+    begin
+      reply = request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
+      assert_equal true, reply['ok']
+      assert_equal true, reply['restart']
+      assert_equal [{ 'gem' => 'citri', 'version' => '0.2.6' }], reply['installed']
+      assert_equal [{ 'gem' => 'citri-server', 'version' => '0.2.1' }], reply['unchanged']
+      sleep 0.1
+      assert_equal [1], restarts
+      log = @logger.string
+      assert_match(/unchanged=citri-server@0\.2\.1/, log,
+                   "unchanged list missing from the outcome line:\n#{log}")
+    ensure
+      daemon.stop
+      thread&.kill
     end
   end
 
@@ -1160,6 +1327,7 @@ class ServerDaemonTest < Minitest::Test
       assert tail.valid_encoding?, 'tail is scrubbed UTF-8'
       assert_equal 'failed', update['journal'].last['step']
       assert_equal 'install_failed', update['journal'].last['detail']
+      assert_equal 'citri', update['journal'].last['gem'], 'failed entry carries the gem'
     ensure
       daemon.stop
       thread&.kill
@@ -1190,6 +1358,7 @@ class ServerDaemonTest < Minitest::Test
       assert_equal stderr, tail
       assert_operator tail.bytesize, :<=, 2048
       assert tail.valid_encoding?
+      assert_equal 'citri', update['journal'].last['gem'], 'failed entry carries the gem'
     ensure
       daemon.stop
       thread&.kill
@@ -1247,11 +1416,15 @@ class ServerDaemonTest < Minitest::Test
       gate.push(:done)
       client.join(5)
       assert_equal 'timeout', reply['code']
+      refute reply.key?('restart'), 'no restart on timeout without ready gems'
+      refute reply.key?('installed'), 'no installed key on timeout without ready gems'
       status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
       update = status['update']
       refute_nil update
       assert_equal 'failed', update['phase']
-      assert_equal 'timeout', update['journal'].last['detail']
+      assert_equal({ 'step' => 'failed', 'detail' => 'timeout', 'gem' => nil },
+                   update['journal'].last.reject { |k, _| k == 'ts' })
+      assert_equal 'timeout', update['log_tail']
     ensure
       Citri::Dashboard::Server.send(:remove_const, :UPDATE_TIMEOUT)
       Citri::Dashboard::Server.const_set(:UPDATE_TIMEOUT, 3860)
@@ -1261,22 +1434,56 @@ class ServerDaemonTest < Minitest::Test
     end
   end
 
-  def test_update_journal_capped_at_20_ring_buffer
-    # 25 step emissions must leave only the last 20 journal entries (UPDATE_JOURNAL_MAX).
-    steps = (1..25).map { |n| ['citri', 'fetching', "step-#{n}"] }
+  # Phase 17 (B8-S3): a timeout with at least one `ready` gem in the journal
+  # still restarts (installed derived from the journal) and reports failed.
+  def test_update_timeout_with_ready_gem_restarts_partially
+    gate = Queue.new
+    updater = FakeUpdater.new(steps: [['citri', 'ready', '0.2.1']], block: gate)
+    restarts = []
+    daemon, thread, socket = update_daemon(updater: updater, restarts: restarts)
+    Citri::Dashboard::Server.send(:remove_const, :UPDATE_TIMEOUT)
+    Citri::Dashboard::Server.const_set(:UPDATE_TIMEOUT, 0.2)
+    begin
+      reply = nil
+      client = Thread.new { reply = request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true }) }
+      sleep 0.5 # the guard fires while the worker blocks
+      gate.push(:done)
+      client.join(5)
+      assert_equal 'timeout', reply['code']
+      assert_equal true, reply['restart']
+      assert_equal [{ 'gem' => 'citri', 'version' => '0.2.1' }], reply['installed']
+      assert_equal({ 'gem' => nil, 'code' => 'timeout' }, reply['failed'])
+      sleep 0.1
+      assert_equal [1], restarts, 'partial restart after timeout fires exactly once'
+    ensure
+      Citri::Dashboard::Server.send(:remove_const, :UPDATE_TIMEOUT)
+      Citri::Dashboard::Server.const_set(:UPDATE_TIMEOUT, 3860)
+      daemon.stop
+      thread&.kill
+      client&.kill
+    end
+  end
+
+  # Phase 17 (B8-S4): journal cap raised 20 -> 64; ring buffer keeps the last
+  # UPDATE_JOURNAL_MAX entries in order.
+  def test_update_journal_capped_at_max_ring_buffer
+    max = Citri::Dashboard::Server::UPDATE_JOURNAL_MAX
+    assert_equal 64, max, 'UPDATE_JOURNAL_MAX raised to 64 (Phase 17 B8-S4)'
+    # max + 5 step emissions must leave only the last `max` journal entries.
+    steps = (1..(max + 5)).map { |n| ['citri', 'fetching', "step-#{n}"] }
     updater = FakeUpdater.new(steps: steps)
     daemon, thread, socket = update_daemon(updater: updater)
     begin
       request_on(socket, { 'action' => 'update', 'token' => TOKEN, 'confirm' => true })
       status = request_on(socket, { 'action' => 'status', 'token' => TOKEN })
       journal = status['update']['journal']
-      assert_equal 20, journal.size, 'journal capped at UPDATE_JOURNAL_MAX'
+      assert_equal max, journal.size, 'journal capped at UPDATE_JOURNAL_MAX'
       # Seed `installing`, steps 1..6 and `ready` are the 7 oldest entries
-      # (FakeUpdater appends `ready` after `steps`); the last 20 are steps
-      # 7..25 plus the final `ready`.
-      assert_equal (7..25).map { |n| "step-#{n}" } + [nil],
+      # (FakeUpdater appends `ready` after `steps`); the last `max` are
+      # steps 7..max+5 plus the final `ready`.
+      assert_equal (7..(max + 5)).map { |n| "step-#{n}" } + [nil],
                    journal.map { |e| e['detail'] },
-                   'journal keeps the last 20 entries, in order'
+                   'journal keeps the last UPDATE_JOURNAL_MAX entries, in order'
     ensure
       daemon.stop
       thread&.kill

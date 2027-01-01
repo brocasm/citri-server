@@ -71,11 +71,12 @@ export function stepLabel(step) {
   return whitelistLabel(ENGINE_STEP_LABELS, step);
 }
 
-// Update progress (09-PLAN decision 4) — distinct from ENGINE_STEP_LABELS and
-// from PHASE_LABELS (live prefill|thinking|writing|tool_call vocabulary).
+// Update progress (09-PLAN decision 4, Phase 17 B8-S1) — distinct from
+// ENGINE_STEP_LABELS and from PHASE_LABELS (live prefill|thinking|writing|tool_call
+// vocabulary). `unchanged` renders the local-compare skip (version + SHA identical).
 export const UPDATE_STEP_LABELS = Object.freeze({
   fetching: 'Fetching', verifying: 'Verifying', installing: 'Installing',
-  ready: 'Ready', failed: 'Failed'
+  unchanged: 'Unchanged', ready: 'Ready', failed: 'Failed'
 });
 
 export const UPDATE_PHASE_LABELS = Object.freeze({
@@ -88,6 +89,26 @@ export function updateStepLabel(step) {
 
 export function updatePhaseLabel(phase) {
   return whitelistLabel(UPDATE_PHASE_LABELS, phase);
+}
+
+// Phase 17 (B8-S4): unambiguous phase line. `duration` is the total update
+// duration (seconds since start); `phase_elapsed` is time since entering the
+// current phase. A failed phase shows both, labelled — the old bare
+// "Phase: Failed · <elapsed>" read as the update duration (Gitea #27).
+export function updatePhaseSummary(update) {
+  if (!update || typeof update !== 'object') return '';
+  const label = updatePhaseLabel(update.phase);
+  const total = Number.isFinite(update.duration) && update.duration >= 0 ? fmtUptime(update.duration) : null;
+  const since = Number.isFinite(update.phase_elapsed) && update.phase_elapsed >= 0 ? fmtUptime(update.phase_elapsed) : null;
+  if (update.phase === 'failed') {
+    const parts = [];
+    if (total) parts.push(`ran ${total}`);
+    if (since) parts.push(`failed ${since} ago`);
+    return parts.length ? `Phase: ${label} · ${parts.join(' · ')}` : `Phase: ${label}`;
+  }
+  if (total) return `Phase: ${label} · ${total}`;
+  if (since) return `Phase: ${label} · ${since}`;
+  return `Phase: ${label}`;
 }
 
 export const TRANSIENT_PHASES = Object.freeze(['stopping', 'starting', 'waiting_ready', 'restarting']);
