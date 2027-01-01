@@ -29,23 +29,33 @@ test('WIP card stays fully readable: frost is scoped to the citron enclosure', (
   assert.match(appCss, /@keyframes frost-sheen\s*\{/);
 });
 
-test('Citron animation shows falling snowflakes, not drops', () => {
+test('Citron animation: juice drops by default, snowflakes only while cold cache is active', () => {
+  // Both animation groups ship in the component: juice drops (default) and
+  // snowflakes (cold cache).
+  assert.match(citron, /class="drop"/);
   assert.match(citron, /class="flake"/);
+  assert.match(citron, /@keyframes dr\s*\{/);
   assert.match(citron, /@keyframes sf\s*\{/);
-  assert.doesNotMatch(citron, /class="drop"/);
-  assert.doesNotMatch(citron, /\.lemon \.drop/);
-  assert.doesNotMatch(citron, /class="rip"/);
-  assert.doesNotMatch(citron, /\.lemon \.rip/);
-  // PO (2027-01-01): snowflakes are a permanent ambient animation — they are
-  // NOT gated by dropsActive / busy / cold cache. No conditional state var,
-  // no visibility toggle: the flake keyframes always run.
-  assert.doesNotMatch(citron, /dropsActive/);
-  assert.doesNotMatch(citron, /--flake-state/);
-  assert.match(citron, /animation: sf 1\.5s infinite/);
+  // a26aaa4 regression: the conditional state was removed and flakes went
+  // permanent. PO correction (2027-01-01): drops are the default, the
+  // cold-cache frost swaps them for snowflakes, and drops return when the
+  // frost ends.
+  assert.match(citron, /dropsActive/);
+  assert.match(citron, /activeCold/);
+  assert.match(citron, /--drop-state/);
+  assert.match(citron, /--flake-state/);
+  // Drops run only while busy and NOT in a cold prefill; flakes only while
+  // the cold-cache frost is active.
+  assert.match(citron, /dropsActive && !activeCold/);
+  assert.match(citron, /activeCold \? 'visible' : 'hidden'/);
 });
 
-test('Snowflakes are permanent: LiveView has no dropsActive gate or Juice drops switch', () => {
-  assert.doesNotMatch(liveView, /dropsActive/);
+test('LiveView gates drops on busy and passes both states to Citron', () => {
+  assert.match(liveView, /const dropsActive = \$derived\(!!\(live && live\.busy\)\);/);
+  assert.match(liveView, /\{dropsActive\}/);
+  assert.match(liveView, /\{activeCold\}/);
+  // No preference switch: dropsActive is state, not a user preference
+  // (the Juice drops plumbing stays removed — page-v1 V-1).
   assert.doesNotMatch(liveView, /Juice drops/);
   assert.doesNotMatch(liveView, /drops-control/);
 });

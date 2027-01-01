@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('../src/routes/+page.svelte', import.meta.url), 'utf8');
 
-// PO (2027-01-01): snowflakes replaced the drops permanently — the drops
-// preference plumbing (V-1) is gone. +page.svelte wires no drops state.
+// PO (2027-01-01, correction): drops/flakes switch on engine state
+// (busy / cold-cache frost), not on a user preference — the drops
+// preference plumbing (V-1) stays gone. +page.svelte wires no drops state.
 test('no drops preference plumbing left in +page.svelte', () => {
   assert.doesNotMatch(src, /dropsEnabled|setDrops|onDropsChange|dropsEnabled\(\)/);
   assert.doesNotMatch(src, /DROPS_KEY/);

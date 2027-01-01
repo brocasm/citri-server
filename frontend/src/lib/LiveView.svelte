@@ -33,6 +33,10 @@
   const fc = $derived(finishCounts(snapshot ? snapshot.finish_counts : null, snapshot ? snapshot.lost : null));
   const tv = $derived(totalsView(totals));
   const coldCacheTotal = $derived(fmtInt(snapshot?.totals?.cold_cache_total));
+  // Falling drops are the default ambient animation while busy; a
+  // cold-cache prefill swaps them for snowflakes (Citron), and drops
+  // return when the frost ends.
+  const dropsActive = $derived(!!(live && live.busy));
   const activeCold = $derived(!!(live && live.busy && live.state === 'prefill' && isColdRow(live)));
   const pre = $derived(prefillInfo(live));
   const dec = $derived(decodeInfo(live));
@@ -164,6 +168,8 @@
           ariaLabel={bar.label}
           ariaValuetext={bar.valuetext}
           {phaseColor}
+          {dropsActive}
+          {activeCold}
         />
         <div class="tok num">{liveTokS} <small>tok/s</small></div>
       </div>
