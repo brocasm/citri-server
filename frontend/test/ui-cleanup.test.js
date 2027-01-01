@@ -11,8 +11,14 @@ test('Phase 12 removes the redundant Model, live tok/s, and queued KPI cards', (
   assert.doesNotMatch(liveView, /Queued/);
 });
 
-test('Live tok/s remains in the WIP body and queued drops use a muted class', () => {
+test('Live tok/s remains in the WIP body (exactly once) and queued drops use a muted class', () => {
   assert.match(liveView, /<div class="wip-body">[\s\S]*liveTokS/);
+  // The gauge well shows the big live tok/s; the phase row must not repeat
+  // the same readout twice inside one card.
+  assert.equal(
+    (liveView.match(/<div class="tok num">\{liveTokS\} <small>tok\/s<\/small><\/div>/g) || []).length,
+    1
+  );
   assert.match(liveView, /class=\{i === 0 \? 'queue-drop' : 'queue-drop queued'\}/);
   assert.match(appCss, /\.queue-drop\.queued\s*\{[^}]*fill:\s*var\(--muted\);[^}]*stroke:\s*var\(--muted\);[^}]*opacity:\s*0\.55;/s);
 });

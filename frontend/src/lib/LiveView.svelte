@@ -175,7 +175,6 @@
       </div>
       <div class="wip-stats">
         <div class="wip-row">
-        <div class="tok num">{liveTokS} <small>tok/s</small></div>
         <span class={`badge ${phaseVariant(live)}`}>{phaseBadge(live)}</span>
           <span class="timing num"><span>{displayedElapsed}</span><span>{timing.eta}</span></span>
         </div>
