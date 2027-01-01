@@ -582,6 +582,94 @@ class RecorderTest < Minitest::Test
     assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
   end
 
+  # --- Phase 13 (task 13-03): predicted_n / predicted_ms mapping -----------
+
+  def test_decode_progress_maps_predicted_n_and_predicted_ms
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 256 })
+    engine.emit(:progress, { id: ID_A, processed: 100, total: 100 })
+
+    live = rec.snapshot[:live]
+    assert_nil live[:predicted_n]
+    assert_nil live[:predicted_ms]
+    assert_equal LIVE_KEYS, live.keys.sort
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: 12, predicted_ms: 340.5 })
+    live = rec.snapshot[:live]
+    assert_equal 12, live[:predicted_n]
+    assert_equal 340.5, live[:predicted_ms]
+    assert_equal 1, live[:output_pieces]
+    assert_equal LIVE_KEYS, live.keys.sort
+
+    active = rec.snapshot[:active].first
+    assert_equal 12, active[:predicted_n]
+    assert_equal 340.5, active[:predicted_ms]
+    assert_equal true, active[:progressing]
+    assert_equal ACTIVE_KEYS, active.keys.sort
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: 20, predicted_ms: 610.256 })
+    live = rec.snapshot[:live]
+    assert_equal 20, live[:predicted_n]
+    assert_equal 610.26, live[:predicted_ms] # 2-decimal rounding
+
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
+                           timings: { predicted_n: 20, predicted_ms: 610.256 } })
+    live = rec.snapshot[:live]
+    assert_equal 'idle', live[:state]
+    assert_nil live[:predicted_n]
+    assert_nil live[:predicted_ms]
+    assert_equal LIVE_KEYS, live.keys.sort
+  end
+
+  def test_invalid_predicted_fields_keep_previous_values
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 256 })
+    engine.emit(:progress, { id: ID_A, processed: 100, total: 100 })
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: '12', predicted_ms: Float::NAN })
+    live = rec.snapshot[:live]
+    assert_nil live[:predicted_n]
+    assert_nil live[:predicted_ms]
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: 12, predicted_ms: 340.5 })
+    engine.emit(:progress, { id: ID_A, field: :content })
+    live = rec.snapshot[:live]
+    assert_equal 12, live[:predicted_n]
+    assert_equal 340.5, live[:predicted_ms]
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: -1, predicted_ms: Float::INFINITY })
+    live = rec.snapshot[:live]
+    assert_equal 12, live[:predicted_n]
+    assert_equal 340.5, live[:predicted_ms]
+  end
+
+  def test_final_entry_still_maps_predicted_n_and_predicted_ms_into_output_tokens_and_decode_ms
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 256 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: nil,
+                           timings: { predicted_n: 42, predicted_ms: 1000.0 } })
+    entry = rec.snapshot[:requests].first
+    assert_equal 42, entry[:output_tokens]
+    assert_in_delta 1000.0, entry[:decode_ms], 0.01
+    assert_equal ENTRY_KEYS, entry.keys.sort
+
+    engine.emit(:start, { id: ID_B, prompt_tokens: 100, limit: 256 })
+    engine.emit(:finish, { id: ID_B, finish: 'stop', usage: nil })
+    entry = rec.snapshot[:requests].first
+    assert_equal 0, entry[:output_tokens]
+    assert_in_delta 0.0, entry[:decode_ms], 0.01
+
+    engine.emit(:start, { id: 'bad-t', prompt_tokens: 100, limit: 256 })
+    engine.emit(:finish, { id: 'bad-t', finish: 'stop', usage: nil,
+                           timings: { predicted_n: 'x', predicted_ms: Float::INFINITY } })
+    entry = rec.snapshot[:requests].first
+    assert_equal 0, entry[:output_tokens]
+    assert_in_delta 0.0, entry[:decode_ms], 0.01
+  end
+
   def test_progress_of_queued_request_updates_its_own_pool_entry
     engine = FakeEngine.new
     mono = FakeClock.new(100.0)

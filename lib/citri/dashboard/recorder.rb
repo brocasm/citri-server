@@ -24,7 +24,8 @@ module Citri
       IDLE_LIVE = {
         state: 'idle', busy: false, id: nil, elapsed_s: 0.0, prompt_tokens: 0,
         prompt_processed: 0, prompt_total: 0, max_output_tokens: nil,
-        output_pieces: 0, tok_s: 0.0, phase: nil, park: nil, cached_tokens: nil
+        output_pieces: 0, tok_s: 0.0, phase: nil, park: nil, cached_tokens: nil,
+        predicted_n: nil, predicted_ms: nil
       }.freeze
 
       EMPTY_STATS = { mean: 0.0, median: 0.0, p95: 0.0, min: 0.0, max: 0.0, n: 0 }.freeze
@@ -259,6 +260,7 @@ module Citri
           park: opt_int(fields, :cache_session),
           cache_key: opt_string(fields, :cache_key),
           conversation_id: opt_string(fields, :conversation_id),
+          predicted_n: nil, predicted_ms: nil,
           progressing: false
         }
       end
@@ -282,6 +284,12 @@ module Citri
           entry[:phase] = PHASES[fields[:field]]
           entry[:output_pieces] += 1
           entry[:processed] = entry[:total]
+          # Decode progress carries explicit predicted fields; only valid
+          # values update, and they never feed output_pieces semantics.
+          pn = fields[:predicted_n]
+          entry[:predicted_n] = pn if pn.is_a?(Integer) && pn >= 0
+          pm = fields[:predicted_ms]
+          entry[:predicted_ms] = pm.to_f.round(2) if pm.is_a?(Numeric) && pm.finite? && pm >= 0
         elsif fields.key?(:processed)
           return if entry[:state] == 'decode'
 
@@ -427,7 +435,8 @@ module Citri
           prompt_processed: active[:processed], prompt_total: active[:total],
           max_output_tokens: active[:max_output_tokens],
           output_pieces: active[:output_pieces], tok_s: live_tok_s(active, now),
-          phase: active[:phase], park: active[:park], cached_tokens: active[:prefill_base]
+          phase: active[:phase], park: active[:park], cached_tokens: active[:prefill_base],
+          predicted_n: active[:predicted_n], predicted_ms: active[:predicted_ms]
         }
       end
 
@@ -443,7 +452,8 @@ module Citri
           max_output_tokens: entry[:max_output_tokens],
           output_pieces: entry[:output_pieces],
           park: entry[:park], cached_tokens: entry[:prefill_base],
-          tok_s: live_tok_s(entry, now)
+          tok_s: live_tok_s(entry, now),
+          predicted_n: entry[:predicted_n], predicted_ms: entry[:predicted_ms]
         }
       end
 
