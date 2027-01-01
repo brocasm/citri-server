@@ -1,4 +1,5 @@
 <script>
+  import { focusConfirm, confirmEscape } from '#lib/confirm.js';
   import {
     EM_DASH, backendsView, hasUpdates, infoValue, updateBadge,
     updateStepLabel, updatePhaseLabel, fmtUptime, timeLabel
@@ -25,6 +26,10 @@
   const journal = $derived(Array.isArray(updateBlock?.journal) ? updateBlock.journal : []);
   const logTail = $derived(typeof updateBlock?.log_tail === 'string' ? updateBlock.log_tail : '');
 
+  function cancelConfirm() {
+    confirming = false;
+  }
+
   // ARIA tabs keyboard pattern for the Backends picker: roving tabindex on
   // the triggers plus Arrow/Home/End on the tablist container (selection
   // follows focus; no separate activation step for a picker).
@@ -45,6 +50,8 @@
     });
   }
 </script>
+
+<svelte:window onkeydown={(event) => confirmEscape(event, cancelConfirm)} />
 
 <section class="grid cards" aria-label="Info">
   <div class="card">
@@ -109,7 +116,7 @@
   <div class="card update-card">
     <div class="label">Update</div>
     <button type="button" class="btn success" disabled={!canUpdate}
-            onclick={() => { confirming = true; }}>Update</button>
+            onclick={() => { confirming = true; focusConfirm('info-update-confirm-go'); }}>Update</button>
     {#if confirming}
       <div class="inline-confirm" role="alertdialog" aria-labelledby="info-update-confirm-title">
         <p id="info-update-confirm-title">Install available updates for the dashboard, core and backends, then restart the service? Active requests may be interrupted.</p>
