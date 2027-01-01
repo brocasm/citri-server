@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   completions are never interrupted (annotate/detect only), and a streaming stop
   closes the relay with synthetic stop frames — no upstream cancellation.
 
+## v0.1.16 — 2027-01-01
+
 ## v0.1.15 — 2027-01-01
 
 ## v0.1.14 — 2026-12-30
