@@ -104,6 +104,21 @@ class RouterTest < Minitest::Test
     end
   end
 
+  # Forwarder answering/completion vs /metrics by path (loop-guard attribution tests).
+  class PathForwarder
+    attr_reader :calls
+
+    def initialize(&block)
+      @block = block
+      @calls = []
+    end
+
+    def forward(port, path, method:, headers: {}, body: nil, stream: false, host: '127.0.0.1')
+      @calls << { port: port, path: path, method: method, body: body, stream: stream, host: host }
+      @block.call(path, body, @calls.size)
+    end
+  end
+
   # Engine stand-in: records requests, replies with canned frames.
   class FakeUpstream
     attr_reader :requests, :finished
@@ -503,7 +518,8 @@ class RouterTest < Minitest::Test
     assert_equal({ 'ok' => true, 'action' => 'status', 'backends' => [], 'queued' => 0,
                    'publisher_reachable' => false, 'metrics_backend' => nil,
                    'serving_backend' => nil, 'metrics_backend_mismatch' => false,
-                   'loop_guard' => { 'enabled' => true, 'ingress' => 'idle', 'egress' => 'idle' } },
+                   'loop_guard' => { 'enabled' => true, 'ingress' => 'idle', 'egress' => 'idle',
+                                    'attribution' => { 'limit' => 50, 'tracked' => 0, 'overflow' => 0 } } },
                   JSON.parse(read_body(body)))
   end
 
@@ -545,7 +561,8 @@ class RouterTest < Minitest::Test
     assert_equal({ 'ok' => true, 'action' => 'status', 'backends' => [], 'queued' => 0,
                    'publisher_reachable' => false, 'metrics_backend' => nil,
                    'serving_backend' => nil, 'metrics_backend_mismatch' => false,
-                   'loop_guard' => { 'enabled' => true, 'ingress' => 'idle', 'egress' => 'idle' } },
+                   'loop_guard' => { 'enabled' => true, 'ingress' => 'idle', 'egress' => 'idle',
+                                    'attribution' => { 'limit' => 50, 'tracked' => 0, 'overflow' => 0 } } },
                   JSON.parse(read_body(body)))
   end
 
@@ -1340,21 +1357,200 @@ class RouterTest < Minitest::Test
   end
 
   def test_metrics_projection_marks_only_matching_guarded_request_and_live
-    forwarder = FakeForwarder.new([200, { 'content-type' => 'application/json' }, [
-      JSON.generate(live: { id: 'chatcmpl-guarded', busy: true }, requests: [
-        { id: 'chatcmpl-guarded' }, { id: 'chatcmpl-other' }
-      ])
-    ]])
+    # Contract lock (plan 14-02 test 6): drives a real guarded request; the
+    # RED evidence for R-63 comes from tests 1-4 below.
+    forwarder = PathForwarder.new do |path, _body, _n|
+      if path == '/v1/chat/completions'
+        [200, { 'content-type' => 'application/json' }, [JSON.generate(id: 'chatcmpl-guarded', choices: [])]]
+      else
+        [200, { 'content-type' => 'application/json' },
+         [JSON.generate(live: { id: 'chatcmpl-guarded', busy: true },
+                        requests: [{ id: 'chatcmpl-guarded' }, { id: 'chatcmpl-other' }])]]
+      end
+    end
     supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
-    server = build_server(supervisor: supervisor, forwarder: forwarder)
-    server.instance_variable_set(:@loop_guard_pending, 1)
-    server.instance_variable_set(:@loop_guarded_ids, ['chatcmpl-guarded'])
+    server = build_server(supervisor: supervisor, forwarder: forwarder,
+                          loop_guard_enabled: true, loop_guard_threshold: 1, loop_guard_similarity: 0.9)
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'hi' }])))
     _status, _headers, body = server.call(env_for('/metrics'))
     parsed = JSON.parse(read_body(body))
     assert_equal true, parsed['live']['loop_guarded']
     assert_equal true, parsed['requests'][0]['loop_guarded']
     refute parsed['requests'][1].key?('loop_guarded')
     refute parsed.key?('loop_guarded')
+  end
+
+  # --- Phase 14: attribution by response request id (R-63/R-65) ---
+
+  def test_interleaved_guarded_request_a_badged_while_live_unguarded_b_is_not
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'muse', 'unit' => 'citri-muse.service', 'state' => 'active', 'active' => true }] }
+    end
+    completion_ids = []
+    forwarder = PathForwarder.new do |path, _body, _n|
+      if path == '/v1/chat/completions'
+        id = format('chatcmpl-req%d', completion_ids.size + 1)
+        completion_ids << id
+        [200, { 'content-type' => 'application/json' }, [JSON.generate(id: id, choices: [])]]
+      else
+        [200, { 'content-type' => 'application/json' },
+         [JSON.generate(live: { id: 'chatcmpl-live-b', busy: true },
+                        requests: [{ id: 'chatcmpl-live-b' },
+                                   { id: completion_ids.last },
+                                   { id: completion_ids.first }])]]
+      end
+    end
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, server_handler: bridge, forwarder: forwarder,
+                          loop_guard_enabled: true, loop_guard_threshold: 2, loop_guard_similarity: 0.9)
+    raw = JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'same prompt' }])
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
+    assert_equal %w[chatcmpl-req1 chatcmpl-req2], completion_ids
+    assert_includes forwarder.calls.last[:body], Citri::Router::LoopGuard::LOOP_MESSAGE, 'second request is guarded (annotated)'
+
+    _status, _headers, body = server.call(env_for('/metrics'))
+    parsed = JSON.parse(read_body(body))
+    assert_equal 'chatcmpl-live-b', parsed['live']['id']
+    refute parsed['live'].key?('loop_guarded'), 'live B is unguarded: never badged'
+    refute parsed.key?('loop_guarded')
+    rows = parsed['requests'].each_with_object({}) { |row, memo| memo[row['id']] = row }
+    refute rows['chatcmpl-live-b'].key?('loop_guarded')
+    refute rows['chatcmpl-req1'].key?('loop_guarded'), 'unguarded response id never recorded'
+    assert_equal true, rows['chatcmpl-req2']['loop_guarded'], 'guarded A badged by its own response id'
+  end
+
+  def test_guarded_response_without_id_is_not_attributed_to_a_later_live_request
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'muse', 'unit' => 'citri-muse.service', 'state' => 'active', 'active' => true }] }
+    end
+    forwarder = PathForwarder.new do |path, _body, _n|
+      if path == '/v1/chat/completions'
+        [200, { 'content-type' => 'application/json' }, ['{"ok":true}']]
+      else
+        [200, { 'content-type' => 'application/json' },
+         [JSON.generate(live: { id: 'chatcmpl-live-b', busy: true },
+                        requests: [{ id: 'chatcmpl-live-b' }])]]
+      end
+    end
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, server_handler: bridge, forwarder: forwarder,
+                          loop_guard_enabled: true, loop_guard_threshold: 2, loop_guard_similarity: 0.9)
+    raw = JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'same prompt' }])
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
+    server.call(env_for('/v1/chat/completions', method: 'POST', body: raw))
+
+    _status, _headers, body = server.call(env_for('/metrics'))
+    parsed = JSON.parse(read_body(body))
+    refute parsed['live'].key?('loop_guarded'), 'unguarded live B never badged'
+    refute parsed['requests'][0].key?('loop_guarded')
+    refute parsed.key?('loop_guarded')
+
+    _status, _headers, body = server.call(env_for('/control/status'))
+    guard = JSON.parse(read_body(body))['loop_guard']
+    assert_equal({ 'limit' => 50, 'tracked' => 0, 'overflow' => 0 }, guard['attribution'],
+                 'guarded response without id records nothing')
+  end
+
+  def test_loop_guard_attribution_ring_is_bounded_with_observable_overflow
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'muse', 'unit' => 'citri-muse.service', 'state' => 'active', 'active' => true }] }
+    end
+    issued = []
+    forwarder = PathForwarder.new do |path, _body, _n|
+      if path == '/v1/chat/completions'
+        id = format('chatcmpl-g%02d', issued.size + 1)
+        issued << id
+        [200, { 'content-type' => 'application/json' }, [JSON.generate(id: id, choices: [])]]
+      else
+        [200, { 'content-type' => 'application/json' },
+         [JSON.generate(live: nil, requests: issued.reverse.map { |id| { id: id } })]]
+      end
+    end
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, server_handler: bridge, forwarder: forwarder,
+                          loop_guard_enabled: true, loop_guard_threshold: 1, loop_guard_similarity: 0.9)
+    body = JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'same prompt' }])
+    old = $stderr
+    $stderr = StringIO.new
+    begin
+      51.times { server.call(env_for('/v1/chat/completions', method: 'POST', body: body)) }
+      err = $stderr.string
+    ensure
+      $stderr = old
+    end
+    assert_equal 51, issued.size
+    assert(forwarder.calls.all? { |call| call[:path] == '/v1/chat/completions' })
+    assert_equal 1, err.scan(/guarded-id cap \(50\)/).size, 'overflow warns exactly once'
+
+    _status, _headers, body = server.call(env_for('/control/status'))
+    guard = JSON.parse(read_body(body))['loop_guard']
+    assert_equal({ 'limit' => 50, 'tracked' => 50, 'overflow' => 1 }, guard['attribution'])
+
+    _status, _headers, body = server.call(env_for('/metrics'))
+    parsed = JSON.parse(read_body(body))
+    rows = parsed['requests'].each_with_object({}) { |row, memo| memo[row['id']] = row }
+    refute rows['chatcmpl-g01'].key?('loop_guarded'), 'oldest evicted id loses its badge'
+    (2..51).each do |n|
+      assert_equal true, rows[format('chatcmpl-g%02d', n)]['loop_guarded'], "newest id g#{n} keeps its badge"
+    end
+  end
+
+  def test_guarded_streaming_response_id_is_attributed_without_stealing_live
+    forwarder = PathForwarder.new do |path, _body, _n|
+      if path == '/v1/chat/completions'
+        [200, { 'content-type' => 'text/event-stream' },
+         lambda { |out|
+           out.write("data: #{JSON.generate(id: 'chatcmpl-stream-a', choices: [{ delta: { content: 'hi' } }])}\n\n")
+           out.write("data: [DONE]\n\n")
+         }]
+      else
+        [200, { 'content-type' => 'application/json' },
+         [JSON.generate(live: { id: 'chatcmpl-live-b', busy: true },
+                        requests: [{ id: 'chatcmpl-live-b' }, { id: 'chatcmpl-stream-a' }])]]
+      end
+    end
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, forwarder: forwarder,
+                          loop_guard_enabled: true, loop_guard_threshold: 1, loop_guard_similarity: 0.9)
+    _status, _headers, relay = server.call(env_for('/v1/chat/completions', method: 'POST',
+                                                   body: JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'hi' }])))
+    relay.call(FakeStream.new)
+
+    _status, _headers, body = server.call(env_for('/metrics'))
+    parsed = JSON.parse(read_body(body))
+    refute parsed['live'].key?('loop_guarded'), 'unguarded live B never badged by the streaming guard'
+    rows = parsed['requests'].each_with_object({}) { |row, memo| memo[row['id']] = row }
+    refute rows['chatcmpl-live-b'].key?('loop_guarded')
+    assert_equal true, rows['chatcmpl-stream-a']['loop_guarded'], 'streaming guarded id attributed'
+  end
+
+  def test_fragmented_streaming_response_is_detected_and_stopped_end_to_end
+    bridge = ->(_action, _backend, _confirm) do
+      { ok: true, action: 'status',
+        backends: [{ 'backend' => 'muse', 'unit' => 'citri-muse.service', 'state' => 'active', 'active' => true }] }
+    end
+    chunk = JSON.generate(choices: [{ delta: { tool_calls: [{ function: { name: 'lookup', arguments: '{}' } }] } }])
+    frame = "data: #{chunk}\n\n"
+    half = frame.length / 2
+    first = frame[0...half]
+    second = frame[half..]
+    forwarder = FakeForwarder.new([200, { 'content-type' => 'text/event-stream' },
+                                   lambda { |out| 3.times { out.write(first); out.write(second) } }])
+    supervisor = FakeSupervisor.new('muse' => { state: 'ready', port: 9123, models: ['muse'] })
+    server = build_server(supervisor: supervisor, server_handler: bridge, forwarder: forwarder, loop_guard_enabled: true)
+    _status, _headers, relay = server.call(env_for('/v1/chat/completions', method: 'POST', body: JSON.generate(model: 'muse')))
+    out = FakeStream.new
+    relay.call(out)
+    assert_equal 1, out.writes.count { |data| data.include?('finish_reason') && data.include?('stop') }
+    assert_equal 1, out.writes.count { |data| data.include?('data: [DONE]') }
+
+    _status, _headers, body = server.call(env_for('/control/status'))
+    guard = JSON.parse(read_body(body))['loop_guard']
+    assert_equal 'triggered', guard['egress'], 'fragmented stop is observable on /control/status'
   end
 
   def test_client_epipe_closes_upstream_without_raising

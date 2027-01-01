@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `:resume` and `:checkpoint` events are consumed safely: no warning, no state
   change, no finish, and no fabricated cache identity.
+- Loop-guard badges now correlate on the guarded request's own response id
+  instead of the next live snapshot id; the guarded-id ring is bounded at 50
+  with an observable `overflow` on `/control/status` `loop_guard.attribution`.
+- Fragmented SSE/JSON egress frames are reassembled across writes and trailing
+  fragments are flushed at stream end. Honest limits unchanged: buffered
+  completions are never interrupted (annotate/detect only), and a streaming stop
+  closes the relay with synthetic stop frames — no upstream cancellation.
 
 ## v0.1.15 — 2027-01-01
 
