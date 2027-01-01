@@ -190,8 +190,23 @@ export function createControlsCore(options = {}) {
       )
       .then(async (response) => {
         if (response && response.ok) {
-          holding = true; // busy held until the status update block is terminal
-          updateMessage = 'Update installed — service restarting';
+          // Phase 17 (B8-S3): a 2xx reply with restart:false means every gem
+          // was already local (unchanged) — nothing was installed, so there is
+          // no restart to wait for. Parse the body defensively; an
+          // unparseable body keeps the previous restarting behaviour.
+          let restart = true;
+          try {
+            if (response && typeof response.json === 'function') {
+              const body = await response.json();
+              if (body && typeof body === 'object' && body.restart === false) restart = false;
+            }
+          } catch { /* absent/invalid body: keep the restarting message */ }
+          if (restart) {
+            holding = true; // busy held until the status update block is terminal
+            updateMessage = 'Update installed — service restarting';
+          } else {
+            updateMessage = 'Already up to date';
+          }
         } else {
           updateMessage = 'Update failed — see the service log';
           // Surface the server failure code/error when the body is JSON.
@@ -203,6 +218,17 @@ export function createControlsCore(options = {}) {
                 const error = typeof body.error === 'string' ? body.error.trim().replace(/^\s*update failed:\s*/i, '') : '';
                 if (error) updateMessage = `Update failed: ${error}`;
                 else if (code) updateMessage = `Update failed (${code})`;
+                // Phase 17 (B8-S3): append the whitelisted failure reason and,
+                // when the daemon is restarting to activate installed gems,
+                // the partial-restart suffix.
+                const failed = body.failed;
+                if (failed && typeof failed === 'object'
+                    && typeof failed.reason === 'string' && failed.reason.length > 0) {
+                  updateMessage += ` — ${failed.reason}`;
+                }
+                if (body.restart === true) {
+                  updateMessage += '; restarting to activate installed gems';
+                }
               }
             }
           } catch { /* absent/invalid body: keep the generic message */ }
