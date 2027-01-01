@@ -25,7 +25,7 @@ Expose keyless cache-lineage id on `observe` events
 ### Body
 
 > Hi, thanks for `Citri::OpenAI#observe` in 0.1.4 — I'm building a separate
-> Rack middleware gem (`citri-dashboard`) for metrics and a monitor, using
+> Rack middleware gem (`citri-server`) for metrics and a monitor, using
 > `engine.observe` from `config.ru`.
 >
 > For keyless requests, the events give me `cached_tokens`/`cache_n` (the
@@ -181,7 +181,7 @@ index c24ec86..415028f 100644
   `:progress` and on `:finish`.
 - `cache_session` is nil for keyed requests by design; keyed requests are
   tracked by `cache_key`.
-- A keyless fork keeps the original parked entry, so two live branches of one
+- A keyless fork keeps the original parked entry, so two active branches of one
   keyless lineage can share the same id while both exist — common ancestry,
   acceptable for grouping.
 - Add tests: observer receives `cache_session` on prefill `:progress` and
@@ -205,7 +205,7 @@ Expose live decode progress on `observe` events
 ### Body
 
 > Hi, thanks for `Citri::OpenAI#observe` in 0.1.4 — I'm building a separate
-> Rack middleware gem (`citri-dashboard`) for metrics and a monitor, using
+> Rack middleware gem (`citri-server`) for metrics and a monitor, using
 > `engine.observe` from `config.ru`.
 >
 > During decode the observer only gets `:progress` with `field:` (one event per
