@@ -82,8 +82,8 @@ already merged into this branch.
 | "`Server#persist_settings` calls `Config.set_key` sequentially for each submitted key" | **Behavior holds; method name is stale** — there is no `persist_settings` method. The batch write is the inline `persist` lambda inside `Server.build_router`. | `lib/citri/dashboard/server.rb:1041-1054` (`persist = if conf_path ->(changes) { ... }`), sequential calls at `:1047-1052`. `grep -n "persist_settings" lib test` returns nothing. |
 | "`Config.set_key` is atomic per key (tmp file + rename)" | **Still holds** | `lib/citri/dashboard/config.rb:112-136`: builds whole body in memory (one key), `File.write(tmp, ...)` at `:130`, `File.rename(tmp, path)` at `:131`, tmp deleted in `ensure` `:134-136`; `rescue SystemCallError, IOError` → `Config::Error` `:132-133`. |
 | "The batch is not atomic: a later key failure leaves earlier keys written; runtime state unchanged; response `500 {"error":"conf_write_failed"}`" | **Still holds** | `lib/citri/router.rb:239-248`: `@settings_persist.call(changes)` (`:243`) runs once before any `@busy_strict`/`@auto_switch`/`@default_engine`/`@loop_guard_*` assignment (`:249-259`); `rescue StandardError` returns `json(500, { error: 'conf write failed', code: 'conf_write_failed' })` (`:244-247`). On the server side each `set_key` call renames its own tmp (`server.rb:1047-1052`), so a failure on call N leaves calls 1..N-1 persisted. |
-| "The loop-guard settings form saves three fields in a single PUT" | **Still holds** | `frontend/src/lib/settings.js:43-47` sends `{ loop_guard_enabled, loop_guard_threshold, loop_guard_similarity }` in one PUT body; `lib/citri/router.rb:223-227` maps all three into `changes`; UI untouched (non-goal). |
-| "Existing coverage: `config_test.rb` covers single-key writer only; router tests inject a whole-callback failure; no test asserts partial-batch failure semantics" | **Still holds** | Single-key tests `test/config_test.rb:328-384`; callback-failure tests `test/router_test.rb:750-761` (`test_control_settings_put_persist_failure_leaves_all_state_unchanged`), `:789-795`, `:807-815`; `test/server_test.rb:186-195` calls `persist.call(...)` directly on the happy path only; no test stubs a mid-batch write failure or counts file rewrites. |
+| "The loop-guard settings form saves three fields in a single PUT" | **Still holds** | `frontend/src/lib/settings.js:43-47` sends `{ loop_guard_enabled, loop_guard_threshold, loop_guard_similarity }` in one PUT body; `lib/citri/router.rb:212-214` maps all three into `changes` (validated at `:201-211`); UI untouched (non-goal). |
+| "Existing coverage: `config_test.rb` covers single-key writer only; router tests inject a whole-callback failure; no test asserts partial-batch failure semantics" | **Still holds** | Single-key tests `test/config_test.rb:328-384`; callback-failure tests `test/router_test.rb:752-764` (`test_control_settings_put_persist_failure_leaves_all_state_unchanged`), `:789-795`, `:807-815`; `test/server_test.rb:186-195` calls `persist.call(...)` directly on the happy path only; no test stubs a mid-batch write failure or counts file rewrites. |
 
 No audit claim is dropped; all remain and are addressed. Only the stale method
 name (`Server#persist_settings` → inline `persist` lambda in
@@ -478,6 +478,12 @@ the execution notes.
 `test_control_settings_loop_guard_round_trip_validation_and_persistence`):**
 
 1. Add `test_control_settings_put_loop_guard_three_fields_persists_in_one_call`:
+   - **Expected overlap**: this test deliberately duplicates the assertions
+     of the existing `test_control_settings_loop_guard_round_trip_validation_and_persistence`
+     (`test/router_test.rb:766-787`, which already asserts `persisted.length == 1`
+     at `:786` and the exact changes hash at `:776`). This is an intentional
+     contract lock, not a copy-paste error — do NOT delete or merge the
+     existing test.
    - `persisted = []`; `server = build_server(settings_persist: ->(changes) { persisted << changes })`.
    - PUT `/control/settings` with
      `JSON.generate(loop_guard_enabled: false, loop_guard_threshold: 42, loop_guard_similarity: 0.95)`.
@@ -497,7 +503,7 @@ the execution notes.
      `loop_guard_threshold == 15`, `loop_guard_similarity == 0.9` (all three
      unchanged; previously only threshold was checked).
    - No change to `test_control_settings_put_persist_failure_leaves_all_state_unchanged`
-     (`:750-761`) or `test_control_settings_persistence_refusal_maps_to_500`
+     (`:752-764`) or `test_control_settings_persistence_refusal_maps_to_500`
      (`:807-815`); their exact-hash assertions already cover the error shape.
 
 **GREEN**: nothing to implement in `lib/`. `git diff lib/citri/router.rb` must
