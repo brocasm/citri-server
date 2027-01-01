@@ -722,6 +722,104 @@ test('update() while busy is skipped: no second POST', async () => {
   assert.equal(posts.length, 1, 'exactly one POST');
 });
 
+// --- Phase 17 (B8-S3): restart:false success + failed.reason/restart suffixes --
+
+test('17-05: update() 2xx with restart:false shows Already up to date and releases busy', async () => {
+  const fetcher = updateFetcher({
+    actionResponse: { ok: true, status: 200, json: () => Promise.resolve({ ok: true, restart: false, installed: [] }) }
+  });
+  const clock = fakeClock();
+  const core = createControlsCore({
+    fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  });
+  core.start();
+  await core.update();
+  assert.equal(core.state.updateMessage, 'Already up to date');
+  assert.equal(core.state.busy, false, 'no restart means no hold');
+  assert.equal(core.state.pendingKind, null);
+  assert.equal(core.state.error, null);
+  assert.equal(core.state.daemonDown, false);
+});
+
+test('17-05: update() 2xx with unparseable body keeps the restarting message', async () => {
+  const fetcher = updateFetcher({
+    actionResponse: { ok: true, status: 200, json: () => Promise.reject(new Error('bad json')) }
+  });
+  const clock = fakeClock();
+  const core = createControlsCore({
+    fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  });
+  core.start();
+  await core.update();
+  assert.equal(core.state.updateMessage, 'Update installed — service restarting');
+});
+
+test('17-05: update() non-2xx appends the failing gem reason when failed.reason is set', async () => {
+  const fetcher = updateFetcher({
+    actionResponse: {
+      ok: false, status: 500,
+      json: () => Promise.resolve({
+        code: 'update_failed', error: 'update failed: qwen4 (metadata_failed)',
+        failed: { gem: 'qwen4', code: 'metadata_failed', reason: 'http_404' }
+      })
+    }
+  });
+  const clock = fakeClock();
+  const core = createControlsCore({
+    fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  });
+  core.start();
+  await core.update();
+  assert.equal(core.state.updateMessage, 'Update failed: qwen4 (metadata_failed) — http_404');
+  assert.equal(core.state.error, null);
+});
+
+test('17-05: update() non-2xx with restart:true appends the restart suffix', async () => {
+  const fetcher = updateFetcher({
+    actionResponse: {
+      ok: false, status: 500,
+      json: () => Promise.resolve({
+        code: 'update_failed', error: 'update failed: qwen4 (metadata_failed)',
+        failed: { gem: 'qwen4', code: 'metadata_failed', reason: 'http_404' },
+        restart: true, installed: [{ gem: 'citri', version: '0.2.1' }]
+      })
+    }
+  });
+  const clock = fakeClock();
+  const core = createControlsCore({
+    fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  });
+  core.start();
+  await core.update();
+  assert.equal(
+    core.state.updateMessage,
+    'Update failed: qwen4 (metadata_failed) — http_404; restarting to activate installed gems'
+  );
+});
+
+test('17-05: update() non-2xx ignores missing/empty/invalid reason and bare restart:true', async () => {
+  const cases = [
+    [{ code: 'update_failed', failed: { gem: 'citri', code: 'checksum_mismatch', reason: '' } },
+     'Update failed (update_failed)'],
+    [{ code: 'update_failed', failed: { gem: 'citri', code: 'checksum_mismatch', reason: 42 } },
+     'Update failed (update_failed)'],
+    [{ code: 'update_failed', restart: true },
+     'Update failed (update_failed); restarting to activate installed gems']
+  ];
+  for (const [body, expected] of cases) {
+    const fetcher = updateFetcher({
+      actionResponse: { ok: false, status: 500, json: () => Promise.resolve(body) }
+    });
+    const clock = fakeClock();
+    const core = createControlsCore({
+      fetchImpl: fetcher.fn, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer
+    });
+    core.start();
+    await core.update();
+    assert.equal(core.state.updateMessage, expected, `body ${JSON.stringify(body)}`);
+  }
+});
+
 // --- 08-04: fast cadence, busy held to stable, action error codes -----------
 // Sequenced status fetcher: returns statusBodies in order (repeating the last),
 // /control/action answers actionResponse (or rejects when actionReject).

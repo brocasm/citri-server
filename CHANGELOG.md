@@ -44,6 +44,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   completions are never interrupted (annotate/detect only), and a streaming stop
   closes the relay with synthetic stop frames — no upstream cancellation.
 
+### Added
+- Auto-update (phase 17 / Gitea #27): the update journal now names the gem on
+  every step, compares the locally installed version + cached `.gem` SHA-256
+  against the RubyGems target, and skips download + install when identical
+  (new `unchanged` step). Failure reasons are whitelisted tokens (`http_404`,
+  `timeout`, `network_error`, …) — never exception text, so no URL/host leaks.
+- Partial restart: when at least one gem was installed but another fails (or a
+  timeout hits after a `ready` gem), the service still restarts to activate the
+  installed gems; the reply carries `restart: true` + `installed` + `failed`.
+  A success with only unchanged gems does not restart (`Already up to date`).
+- `/control/status` `update` block gains an additive `duration` (seconds since
+  update start); the UI phase line disambiguates total run time from time
+  since failure (`Phase: Failed · ran 3m 24s · failed 1m 2s ago`).
+
+### Fixed
+- Auto-update failure entries are no longer duplicated, and every failure now
+  carries a bounded, scrubbed `log_tail` (synthesized from gem + code/reason
+  when no process log exists). The HTTP layer preserves the daemon's error
+  string end to end, so the toast names the failing gem.
+- Update journal cap raised 20 → 64 entries.
+
 ## v0.1.16 — 2027-01-01
 
 ## v0.1.15 — 2027-01-01

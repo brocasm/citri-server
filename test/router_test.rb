@@ -462,6 +462,57 @@ class RouterTest < Minitest::Test
     end
   end
 
+  # Phase 17 (B8-S2): the HTTP layer must preserve the daemon's error string
+  # end to end (the toast names the failing gem) and pass failed/installed/
+  # restart through untouched. No token in the body.
+  def test_control_action_preserves_daemon_error_and_passes_update_fields
+    reply = { 'ok' => false, 'code' => 'update_failed',
+              'error' => 'update failed: qwen4 (metadata_failed)',
+              'restart' => true,
+              'installed' => [{ 'gem' => 'citri', 'version' => '0.2.6' }],
+              'failed' => { 'gem' => 'qwen4', 'code' => 'metadata_failed', 'reason' => 'http_404' } }
+    bridge = ->(_action, _backend, _confirm) { reply }
+    server = build_server(server_handler: bridge)
+    status, _headers, body = server.call(
+      env_for('/control/action', method: 'POST',
+              body: JSON.generate({ action: 'update', confirm: true }))
+    )
+    assert_equal 502, status
+    parsed = JSON.parse(read_body(body))
+    assert_equal 'update failed: qwen4 (metadata_failed)', parsed['error']
+    assert_equal 'update_failed', parsed['code']
+    assert_equal true, parsed['restart']
+    assert_equal [{ 'gem' => 'citri', 'version' => '0.2.6' }], parsed['installed']
+    assert_equal({ 'gem' => 'qwen4', 'code' => 'metadata_failed', 'reason' => 'http_404' }, parsed['failed'])
+    refute_includes read_body(body), 'token'
+  end
+
+  # Phase 17 (B8-S2): when the daemon carries no usable error string, the
+  # HTTP layer falls back to the code (busy shape unchanged).
+  def test_control_action_falls_back_to_code_when_daemon_error_absent_or_not_string
+    bridge = ->(_action, _backend, _confirm) { { 'ok' => false, 'code' => 'busy' } }
+    server = build_server(server_handler: bridge)
+    status, _headers, body = server.call(
+      env_for('/control/action', method: 'POST',
+              body: JSON.generate({ action: 'stop', backend: 'qwen4', confirm: true }))
+    )
+    assert_equal 409, status
+    parsed = JSON.parse(read_body(body))
+    assert_equal 'busy', parsed['error']
+    assert_equal 'busy', parsed['code']
+
+    bridge2 = ->(_action, _backend, _confirm) { { 'ok' => false, 'code' => 'stop_failed', 'error' => 42 } }
+    server2 = build_server(server_handler: bridge2)
+    status2, _headers2, body2 = server2.call(
+      env_for('/control/action', method: 'POST',
+              body: JSON.generate({ action: 'stop', backend: 'qwen4', confirm: true }))
+    )
+    assert_equal 502, status2
+    parsed = JSON.parse(read_body(body2))
+    assert_equal 'stop_failed', parsed['error']
+    assert_equal 'stop_failed', parsed['code']
+  end
+
   def test_control_status_log_tail_scrubs_split_multibyte_char_on_truncation
     bridge = ->(_action, _backend, _confirm) do
       { ok: true, action: 'status',

@@ -2,7 +2,7 @@
   import { focusConfirm, confirmEscape } from '#lib/confirm.js';
   import {
     EM_DASH, backendsView, hasUpdates, infoValue, updateBadge,
-    updateStepLabel, updatePhaseLabel, fmtUptime, timeLabel
+    updateStepLabel, updatePhaseSummary, timeLabel
   } from '#lib/derive.js';
 
   let { info = null, engine = null, controls = null } = $props();
@@ -131,11 +131,11 @@
     {#if updateBlock && (journal.length > 0 || logTail !== '')}
       <section class="progress-panel" aria-label="Update progress">
         <p class="progress-title">{updateBlock.phase === 'done' ? 'Update — restarting' : 'Update progress'}</p>
-        <p class="side-line num">Phase: {updatePhaseLabel(updateBlock.phase)} · {fmtUptime(updateBlock.phase_elapsed)}</p>
+        <p class="side-line num">{updatePhaseSummary(updateBlock)}</p>
         <ol class="progress-steps">
           {#each journal as e, i (e.ts + ':' + e.step + ':' + i)}
             <li class="num">
-              {timeLabel(e.ts)} {updateStepLabel(e.step)}{e.detail ? ` — ${e.detail}` : ''}
+              {timeLabel(e.ts)} {e.gem ? `${e.gem} ` : ''}{updateStepLabel(e.step)}{e.detail ? ` — ${e.detail}` : ''}
             </li>
           {/each}
         </ol>

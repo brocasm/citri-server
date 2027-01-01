@@ -13,7 +13,7 @@ import {
   ENGINE_PHASE_LABELS, enginePhaseLabel, ENGINE_STEP_LABELS, stepLabel,
   TRANSIENT_PHASES, isTransientPhase, isTransient,
   UPDATE_STEP_LABELS, updateStepLabel,
-  UPDATE_PHASE_LABELS, updatePhaseLabel,
+  UPDATE_PHASE_LABELS, updatePhaseLabel, updatePhaseSummary,
   EM_DASH, PLACEHOLDER_ROW_MESSAGES
 } from '../src/lib/derive.js';
 
@@ -722,10 +722,11 @@ test('isTransient: phase wins over state; daemon activating alone is not transie
 
 // --- update step/phase whitelists (09-03, R-42) -----------------------------
 
-test('UPDATE_STEP_LABELS: frozen whitelist of exactly five steps', () => {
+// Phase 17 (B8-S1): six steps — `unchanged` renders the local-compare skip.
+test('UPDATE_STEP_LABELS: frozen whitelist of exactly six steps', () => {
   assert.deepEqual(UPDATE_STEP_LABELS, {
     fetching: 'Fetching', verifying: 'Verifying', installing: 'Installing',
-    ready: 'Ready', failed: 'Failed'
+    unchanged: 'Unchanged', ready: 'Ready', failed: 'Failed'
   });
   assert.equal(Object.isFrozen(UPDATE_STEP_LABELS), true);
 });
@@ -734,6 +735,7 @@ test('updateStepLabel: whitelist only; unknown/undefined/toString/number → EM_
   assert.equal(updateStepLabel('fetching'), 'Fetching');
   assert.equal(updateStepLabel('verifying'), 'Verifying');
   assert.equal(updateStepLabel('installing'), 'Installing');
+  assert.equal(updateStepLabel('unchanged'), 'Unchanged');
   assert.equal(updateStepLabel('ready'), 'Ready');
   assert.equal(updateStepLabel('failed'), 'Failed');
   assert.equal(updateStepLabel('bogus'), EM_DASH);
@@ -757,6 +759,26 @@ test('updatePhaseLabel: whitelist only; unknown/undefined/toString/number → EM
   assert.equal(updatePhaseLabel(undefined), EM_DASH);
   assert.equal(updatePhaseLabel('toString'), EM_DASH);
   assert.equal(updatePhaseLabel(42), EM_DASH);
+});
+
+// Phase 17 (B8-S4): the phase line disambiguates total duration from
+// time-since-entering-the-phase; failed shows both.
+test('updatePhaseSummary: phase label + total duration, failed disambiguates since-failure', () => {
+  assert.equal(updatePhaseSummary({ phase: 'installing', duration: 130, phase_elapsed: 130 }),
+    'Phase: Installing · 2m 10s');
+  assert.equal(updatePhaseSummary({ phase: 'done', duration: 204, phase_elapsed: 5 }),
+    'Phase: Complete · 3m 24s');
+  assert.equal(updatePhaseSummary({ phase: 'failed', duration: 204, phase_elapsed: 62 }),
+    'Phase: Failed · ran 3m 24s · failed 1m 2s ago');
+  assert.equal(updatePhaseSummary({ phase: 'failed', phase_elapsed: 62 }),
+    'Phase: Failed · failed 1m 2s ago');
+  assert.equal(updatePhaseSummary({ phase: 'failed' }), 'Phase: Failed');
+  assert.equal(updatePhaseSummary(null), '');
+  assert.equal(updatePhaseSummary(undefined), '');
+  assert.equal(updatePhaseSummary('nope'), '');
+  // non-finite / negative durations render nothing extra (never fabricated)
+  assert.equal(updatePhaseSummary({ phase: 'installing', duration: NaN, phase_elapsed: -5 }),
+    'Phase: Installing');
 });
 
 test('engineState: Q8.4 precedence', () => {

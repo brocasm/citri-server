@@ -41,7 +41,9 @@ module Citri
       UPDATE_TIMEOUT = 3860
       # Update progress journal (phase 9): ring buffer, bounded failure tail,
       # closed phase whitelist — daemon-side state, memory only.
-      UPDATE_JOURNAL_MAX = 20
+      # Phase 17 (B8-S4): cap raised 20 -> 64 so a full gem list (5+ steps
+      # per gem + seed + close) fits without evicting the early entries.
+      UPDATE_JOURNAL_MAX = 64
       UPDATE_LOG_TAIL_MAX = 2048
       UPDATE_PHASES = %w[installing failed done].freeze
       # Supervisor codes are part of the daemon vocabulary (W3-T2): the
@@ -285,8 +287,11 @@ module Citri
 
         # Manual update (info-update-release): the server-owned gem list runs
         # inside the busy lock under UPDATE_TIMEOUT. Success marks @restart_pending
-        # (the reply is written first, then on_restart fires once); any failure
-        # answers update_failed/timeout with a truncated error and no restart.
+        # (the reply is written first, then on_restart fires once). Phase 17
+        # (B8-S3, PO 2027-01-01): a PARTIAL failure (>=1 gem installed, another
+        # failed) still schedules the single fire-once restart after the reply
+        # and answers ok:false + restart:true + installed + failed:{gem, code,
+        # reason?}; a success with only `unchanged` gems does not restart.
         # No token, URL or path in audit/reply; the installed list is never audited.
         def run_update(req)
           started = monotonic_ms
@@ -301,28 +306,69 @@ module Citri
           end
           duration = monotonic_ms - started
           if result.is_a?(Hash) && result[:ok]
+            installed_list = Array(result[:installed]).map { |e| { 'gem' => e[:gem], 'version' => e[:version] } }
+            unchanged_list = Array(result[:unchanged]).map { |e| { 'gem' => e[:gem], 'version' => e[:version] } }
+            restart = installed_list.any? # unchanged-only success has nothing to activate
+            @restart_mutex.synchronize { @restart_pending = true } if restart
             close_update_state(ok: true)
-            inst = Array(result[:installed]).map { |e| "#{e[:gem]}@#{e[:version]}" }.join(',')
-            logger_puts("update ok duration_ms=#{duration} installed=#{inst}")
-            @restart_mutex.synchronize { @restart_pending = true }
+            inst = installed_list.map { |e| "#{e['gem']}@#{e['version']}" }.join(',')
+            line = "update ok duration_ms=#{duration} installed=#{inst}"
+            line += " unchanged=#{unchanged_list.map { |e| "#{e['gem']}@#{e['version']}" }.join(',')}" unless unchanged_list.empty?
+            logger_puts(line)
             audit(req, 'ok', token_ok: true, duration_ms: duration)
-            return { 'ok' => true, 'action' => 'update', 'restart' => true,
-                     'installed' => Array(result[:installed]).map { |e| { 'gem' => e[:gem], 'version' => e[:version] } } }
+            reply = { 'ok' => true, 'action' => 'update', 'restart' => restart,
+                      'installed' => installed_list }
+            reply['unchanged'] = unchanged_list unless unchanged_list.empty?
+            return reply
           end
 
           failed = result.is_a?(Hash) ? result[:failed] : nil
           gem = failed.is_a?(Hash) ? failed[:gem] : nil
           code = failed.is_a?(Hash) ? failed[:code] : 'update_failed'
+          reason = failed.is_a?(Hash) ? failed[:reason] : nil
           log = failed.is_a?(Hash) ? failed[:log] : nil
-          logger_puts("update failed gem=#{gem} code=#{code} duration_ms=#{duration}")
-          close_update_state(ok: false, code: code, log: log)
+          installed_list = result.is_a?(Hash) ? Array(result[:installed]).map { |e| { 'gem' => e[:gem], 'version' => e[:version] } } : []
+          partial = installed_list.any?
+          line = "update failed gem=#{gem} code=#{code}"
+          line += " reason=#{reason}" if reason
+          line += " duration_ms=#{duration}"
+          if partial
+            line += " installed=#{installed_list.map { |e| "#{e['gem']}@#{e['version']}" }.join(',')} partial_restart"
+          end
+          logger_puts(line)
+          close_update_state(ok: false, code: code, gem: gem, reason: reason, log: log)
           error = "#{gem}: #{code}"
           audit(req, 'update_failed', token_ok: true, duration_ms: duration, error: trunc(error))
-          error_reply(req, 'update_failed', error: "update failed: #{gem} (#{code})")
+          reply = error_reply(req, 'update_failed', error: "update failed: #{gem} (#{code})")
+          reply['failed'] = { 'gem' => gem, 'code' => code }
+          reply['failed']['reason'] = reason if reason
+          if partial
+            @restart_mutex.synchronize { @restart_pending = true }
+            reply['restart'] = true
+            reply['installed'] = installed_list
+          end
+          reply
         rescue TimeoutError
+          # Phase 17 (B8-S3): derive installed gems from the journal (`ready`
+          # entries) so a timeout with at least one installed gem still does
+          # the partial restart.
+          ready = []
+          @update_mutex.synchronize do
+            if @update_state.is_a?(Hash) && @update_state[:journal].is_a?(Array)
+              ready = @update_state[:journal].select { |e| e.is_a?(Hash) && e[:step] == 'ready' }
+                                 .map { |e| { 'gem' => e[:gem], 'version' => e[:detail] } }
+            end
+          end
           close_update_state(ok: false, code: 'timeout')
           audit(req, 'timeout', token_ok: true, duration_ms: monotonic_ms - started)
-          error_reply(req, 'timeout')
+          reply = error_reply(req, 'timeout')
+          unless ready.empty?
+            @restart_mutex.synchronize { @restart_pending = true }
+            reply['restart'] = true
+            reply['installed'] = ready
+            reply['failed'] = { 'gem' => nil, 'code' => 'timeout' }
+          end
+          reply
         rescue StandardError => e
           close_update_state(ok: false, code: 'update_failed')
           audit(req, 'update_failed', token_ok: true, error: trunc(e.message))
@@ -332,11 +378,13 @@ module Citri
         # Update journal (phase 9, decision 1): all helpers run under
         # @update_mutex — the busy lock (@mutex) is a different mutex, so
         # status stays readable while run_update holds it.
+        # Phase 17 (B8-S1): journal entry schema is
+        #   { ts: Integer, step: String, gem: String|nil, detail: String(<=64)|nil }
         def reset_update_state
           @update_mutex.synchronize do
             now = Time.now.to_i
-            @update_state = { phase: 'installing', phase_since: now,
-                              journal: [{ ts: now, step: 'installing', detail: nil }] }
+            @update_state = { phase: 'installing', phase_since: now, started_at: now,
+                              journal: [{ ts: now, step: 'installing', gem: nil, detail: nil }] }
           end
         end
 
@@ -346,6 +394,7 @@ module Citri
           @update_mutex.synchronize do
             return nil if @update_state.nil?
             item = { ts: Time.now.to_i, step: step.to_s,
+                     gem: gem.is_a?(String) ? gem[0, 64] : nil,
                      detail: detail.is_a?(String) ? detail[0, 64] : nil }
             old = @update_state[:journal].is_a?(Array) ? @update_state[:journal] : []
             @update_state[:journal] = (old + [item]).last(UPDATE_JOURNAL_MAX)
@@ -357,7 +406,12 @@ module Citri
           nil
         end
 
-        def close_update_state(ok:, code: nil, log: nil)
+        # Phase 17 (B8-S2): the failure entry is appended only when the journal
+        # does not already end with a `failed` step (the Updater emits one per
+        # failing gem — no duplicate lines); `log_tail` is synthesized from
+        # gem + "code (reason)" when no process log is given, so every failure
+        # has an explanation bounded + scrubbed.
+        def close_update_state(ok:, code: nil, gem: nil, reason: nil, log: nil)
           @update_mutex.synchronize do
             return nil if @update_state.nil?
             now = Time.now.to_i
@@ -367,16 +421,23 @@ module Citri
             else
               @update_state[:phase] = 'failed'
               @update_state[:phase_since] = now
-              @update_state[:journal] =
-                (@update_state[:journal].is_a?(Array) ? @update_state[:journal] : []) +
-                [{ ts: now, step: 'failed', detail: code }]
-              @update_state[:journal] = @update_state[:journal].last(UPDATE_JOURNAL_MAX)
+              detail = reason ? "#{code} (#{reason})" : code.to_s
+              journal = @update_state[:journal].is_a?(Array) ? @update_state[:journal] : []
+              unless journal.last.is_a?(Hash) && journal.last[:step] == 'failed'
+                journal = journal + [{ ts: now, step: 'failed',
+                                      gem: gem.is_a?(String) ? gem[0, 64] : nil,
+                                      detail: detail[0, 64] }]
+              end
+              @update_state[:journal] = journal.last(UPDATE_JOURNAL_MAX)
               # byteslice(-MAX..) returns nil for strings <= MAX (F1); only
               # slice when actually over the bound (mirrors router.rb).
-              if log.is_a?(String)
-                tail = log.bytesize > UPDATE_LOG_TAIL_MAX ? log.byteslice(-UPDATE_LOG_TAIL_MAX..) : log
-                @update_state[:log_tail] = tail.scrub
-              end
+              tail = if log.is_a?(String) && !log.empty?
+                       log
+                     else
+                       "#{gem ? "#{gem}: " : ''}#{detail}"
+                     end
+              tail = tail.bytesize > UPDATE_LOG_TAIL_MAX ? tail.byteslice(-UPDATE_LOG_TAIL_MAX..) : tail
+              @update_state[:log_tail] = tail.scrub
             end
           end
           nil
@@ -393,8 +454,11 @@ module Citri
             payload['phase'] = phase if phase
             payload['phase_since'] = state[:phase_since] if state[:phase_since].is_a?(Numeric)
             payload['phase_elapsed'] = [Time.now.to_i - state[:phase_since], 0].max if state[:phase_since].is_a?(Numeric)
+            # Phase 17 (B8-S4): seconds since the update started (the UI
+            # disambiguates total duration from time-since-failure).
+            payload['duration'] = [Time.now.to_i - state[:started_at], 0].max if state[:started_at].is_a?(Numeric)
             payload['journal'] = Array(state[:journal]).map do |e|
-              e.is_a?(Hash) ? { 'ts' => e[:ts], 'step' => e[:step], 'detail' => e[:detail] } : nil
+              e.is_a?(Hash) ? { 'ts' => e[:ts], 'step' => e[:step], 'gem' => e[:gem], 'detail' => e[:detail] } : nil
             end.compact
             if phase == 'failed' && state[:log_tail].is_a?(String) && !state[:log_tail].empty?
               payload['log_tail'] = state[:log_tail] # already bounded + scrubbed at store time

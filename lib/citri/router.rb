@@ -400,6 +400,10 @@ module Citri
 
       # Daemon reply -> HTTP status (02-PLAN §3.5 mapping, kept by W2-T4).
       # Handlers may reply with symbol or string keys; normalize once here.
+      # Phase 17 (B8-S2): a non-empty daemon `error` string is preserved
+      # verbatim (the toast must name the failing gem: "update failed: qwen4
+      # (metadata_failed)"); failed/installed/restart keys pass through. Only
+      # when no usable error string is given does the code fill `error`.
       def server_reply(reply)
         reply = reply.transform_keys(&:to_s) if reply.is_a?(Hash)
         return json(200, reply) if reply.is_a?(Hash) && reply['ok'] == true
@@ -410,7 +414,11 @@ module Citri
                  elsif code == 'timeout' then 504
                  else 502
                  end
-        json(status, reply.is_a?(Hash) ? reply.merge('error' => code) : { error: 'action failed' })
+        if reply.is_a?(Hash) && reply['error'].is_a?(String) && !reply['error'].empty?
+          json(status, reply)
+        else
+          json(status, reply.is_a?(Hash) ? reply.merge('error' => code) : { error: 'action failed' })
+        end
       end
 
       def not_found
