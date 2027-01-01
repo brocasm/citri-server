@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
+- Settings batch writes are atomic: `Config.set_keys` stages every key and commits
+  the whole batch with a single tmp write + rename, so a mid-batch failure leaves
+  the conf file byte-identical and the runtime unchanged (the `500
+  conf_write_failed` response is now truthful).
+- Static route hardening: undecodable percent-encoded `/monitor` paths (invalid
+  UTF-8 such as `%FF`/`%C3`) return 404 before the containment check instead of
+  raising; dot-segment, dotfile, and containment defenses unchanged.
+
+### Added
 - Recorder snapshot gains an additive `active` list: bounded (max 64) in-flight
   requests with a `progressing` flag (`false` until the first `:progress`).
 - Live and active views expose `predicted_n`/`predicted_ms`, set only from
