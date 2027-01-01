@@ -88,7 +88,17 @@
   );
   const stateKey = $derived(live ? live.state : 'connecting');
   const ram = $derived(ramInfo(snapshot ? snapshot.system : null));
+  // Stale banner age: whole seconds since the last accepted snapshot.
+  // live is null until the first snapshot (prerender) — guard.
+  const ageSec = $derived(!live || live.updatedAt === null ? null : Math.max(0, Math.floor((Date.now() - live.updatedAt) / 1000)));
 </script>
+
+{#if status !== 'live'}
+<div class={`state-banner status-banner ${status === 'offline' ? 'rail-danger' : 'rail-warning'}`} role="status">
+  <span class={`badge ${status === 'offline' ? 'danger' : 'warning'} big-badge`}>{TRANSPORT_LABELS[status] || TRANSPORT_LABELS.connecting}</span>
+  <span class="state-detail num">last reading {fmtAge(ageSec)} ago</span>
+</div>
+{/if}
 
 <section class="grid cards" aria-label="Key indicators">
   <div class="card">

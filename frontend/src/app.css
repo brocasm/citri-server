@@ -302,6 +302,9 @@ html[data-theme="light"] {
   }
   .state-banner .state-detail { flex: 1; min-width: 220px; font-size: 12px; }
   .state-banner .state-detail small { display: block; color: var(--muted); font-size: 11px; }
+  /* Impeccable P1: transport-status banner rails (warning polling/stale, danger offline). */
+  .state-banner.rail-warning { border-left: 4px solid var(--warning); }
+  .state-banner.rail-danger { border-left: 4px solid var(--danger); }
   /* Inline confirm panel: mirrors the .head 4px left-rail treatment in danger */
   .inline-confirm {
     margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border);

@@ -180,6 +180,12 @@ export function agg(stats, key, decimals = 1) {
   return fmt(stats[key], decimals);
 }
 
+// Stale-banner age: short seconds since the last snapshot; — when unknown.
+export function fmtAge(seconds) {
+  if (!isNum(seconds) || seconds < 0) return EM_DASH;
+  return `${Math.floor(seconds)}s`;
+}
+
 export function timeLabel(epochSeconds) {
   if (!isNum(epochSeconds)) return EM_DASH;
   const d = new Date(epochSeconds * 1000);
