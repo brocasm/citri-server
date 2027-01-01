@@ -329,3 +329,89 @@ Badge `loop_guarded` visible dans Requests + carte WIP.
 Details: session explore 2026-12-31. Référence maya :
 https://github.com/mw00/project-maya (`serve/loop_guard.py`, PR #33, #640).
 Prêt pour `/gsd-discuss-phase` 12.
+
+### Phase 13: Recorder/live contract correction (Planning 2027-01-01)
+
+Stage 1 approved by PO after the PR #30 read-only audit. Confirmed source
+problems at `8e0905e` : `snapshot` FIFO fallback (`|| @queue.first`) renders a
+waiting request as live before its first `:progress`; missing cache usage is
+coerced to `0` on finish/error/engine_lost paths, creating false cold rows;
+`predicted_n`/`predicted_ms` unmapped; `:resume`/`:checkpoint` unhandled.
+
+- [ ] R-58: Additive bounded `active` tracking (≤ IN_FLIGHT_LIMIT, `progressing`
+  flag); `live` only from a genuinely progressing request; `|| @queue.first`
+  removed from `snapshot`.
+- [ ] R-59: Cache honesty — `cached_tokens` nil when unobserved (never `|| 0`);
+  `cold_cache_total` only for explicit numeric zero; engine_lost never cold.
+- [ ] R-60: Explicit `predicted_n`/`predicted_ms` mapping on live/active;
+  `output_pieces` never presented as tokens (frontend copy "pieces").
+- [ ] R-61: `:resume`/`:checkpoint` accepted and explicitly ignored (no raise,
+  no finish, no fabricated cache identity).
+- [ ] R-62: JSON `/metrics` vs SSE `/metrics/stream` key-shape parity test;
+  `close()` flush regression (pending → engine_lost, unknown cache, bound).
+
+Details: `.planning/phases/13-recorder-live-contract/` (13-CONTEXT.md,
+13-RESEARCH.md, 13-PLAN.md @ 3c2743d). Worktree `.worktrees/recorder-live-contract`,
+branch `feat/recorder-live-contract` (off dev @ 8e0905e). Plan-checker gate on
+combo-review; executor serial on omniroute/combo-coding-local. Ruby tests only
+via Docker ruby:3.3. Non-goals: loop guard, settings, auto-update, PR #30 docs,
+core metrics endpoint, NemoChonk, deploy/push/PR/merge (PO gates).
+
+### Phase 14: Loop guard attribution + fragmented egress (Captured — audit 2027-01-01)
+
+From the PR #30 audit: `prepare_loop_guard_request` increments a global
+`@loop_guard_pending`; `project_loop_guard` consumes it with whatever ID is next
+in snapshot `live` — a guarded request A followed by a live unguarded B mis-badges
+B and drops A's badge; the 50-ID cap can discard attribution. `LoopGuard::Egress#payloads_in`
+parses each chunk line independently with no carry buffer — SSE/JSON payloads split
+across writes are skipped. Existing tests seed pending+matching ID manually or use
+complete frames. Scope is honest annotation/detection: buffered completions are
+never interrupted; streaming stop closes the relay connection with no upstream
+cancellation (no upstream API exists).
+
+- [ ] R-63: Request-ID correlation for loop-guard attribution (ingress ID or
+  explicit guard event); no inference from "next arbitrary live ID".
+- [ ] R-64: `payloads_in` carry buffer across chunk boundaries; fragmented
+  SSE/JSON frames parsed correctly.
+- [ ] R-65: Tests — concurrent/interleaved guarded+unguarded requests; fragmented
+  chunks; 50-ID cap behavior documented and bounded.
+
+Details: evidence in PR #30 audit addendum (`.planning` + OpenViking
+`citri-dashboard/notes/pr30-final-audit-addendum-2027-01-01.md`). Files:
+`lib/citri/router/loop_guard.rb`, `lib/citri/router.rb`, frontend badge
+consumers. Hard-stop semantics explicitly out of scope unless a real upstream
+cancellation contract appears.
+
+### Phase 15: Settings batch atomicity (Captured — audit 2027-01-01)
+
+`Server#persist_settings` calls `Config.set_key` sequentially — atomic per key
+only. A later-key failure leaves earlier keys written to `server.conf` while
+runtime state is unchanged; response is `500 conf_write_failed`. The loop-guard
+form saves 3 fields (`loop_guard_enabled`, `loop_guard_threshold`,
+`loop_guard_similarity`) in one PUT. No test asserts second/third-key failure.
+
+- [ ] R-66: Batch write path — all keys staged then committed atomically (tmp +
+  rename), or explicit reconciliation with a truthful error contract.
+- [ ] R-67: Tests — multi-key failure leaves no partial file and unchanged
+  runtime; per-key atomicity preserved for single-key controls.
+
+Details: evidence in PR #30 audit addendum. Files: `lib/citri/dashboard/config.rb`,
+`lib/citri/dashboard/server.rb`, `test/config_test.rb`, `test/server_test.rb`.
+Distinct from single-key controls UI (already tested).
+
+### Phase 16: Static route hardening + docs reconciliation (Captured — audit 2027-01-01)
+
+PR #30 contains an accepted static-serving change (`rack_support.rb`
+extensionless → `#{decoded}.html`, rescuing `ArgumentError` for decoded null
+bytes before `contained_in_build_root?` — audit F8) and six reproduced doc
+add/add conflicts against `main` (CONTRIBUTING, ARCHITECTURE, CONFIGURATION,
+DEVELOPMENT, GETTING-STARTED, TESTING). PR #30 itself stays unmerged (PO gate);
+its accepted findings are re-implemented cleanly here.
+
+- [ ] R-68: Static route hardening re-implemented with its own tests
+  (extensionless resolution, null-byte ArgumentError rescue, containment check).
+- [ ] R-69: Docs reconciliation — resolve the six doc conflicts independently of
+  PR #30 (public docs must not mention Gitea/private infra per PO doctrine).
+
+Details: evidence in PR #30 audit addendum + `/tmp/pr30-merge-tree-check.txt`.
+Files: `lib/citri/dashboard/rack_support.rb`, `docs/*.md`, `CONTRIBUTING.md`.
