@@ -140,4 +140,106 @@ class RouterLoopGuardTest < Minitest::Test
     assert_equal :continue, egress.feed((sequence + ' ') * 3)
     assert_equal :stop, egress.feed(sequence)
   end
+
+  # --- Phase 14: fragmented egress frames, stream-end flush, request-id ---
+
+  def test_egress_reassembles_fragmented_sse_tool_frames_across_writes
+    egress = LoopGuard::Egress.new
+    frame = "data: #{tool_chunk}\n\n"
+    half = frame.length / 2
+    first = frame[0...half]
+    second = frame[half..]
+    2.times do
+      assert_equal :continue, egress.feed(first)
+      assert_equal :continue, egress.feed(second)
+    end
+    assert_equal :continue, egress.feed(first)
+    assert_equal :stop, egress.feed(second)
+  end
+
+  def test_egress_reassembles_fragmented_json_tool_frames_across_writes
+    egress = LoopGuard::Egress.new
+    chunk = tool_chunk
+    half = chunk.length / 2
+    first = chunk[0...half]
+    second = chunk[half..]
+    2.times do
+      assert_equal :continue, egress.feed(first)
+      assert_equal :continue, egress.feed(second)
+    end
+    assert_equal :continue, egress.feed(first)
+    assert_equal :stop, egress.feed(second)
+  end
+
+  def test_egress_reassembles_fragmented_sse_text_window_across_writes
+    # Characterization/contract lock (plan 14-01 test 3): the RED signal is
+    # conditional on unmodified code; it must be green after the carry buffer.
+    egress = LoopGuard::Egress.new
+    sequence = Array.new(LoopGuard::TEXT_WINDOW) { |i| "token#{i}" }.join(' ')
+    frame = "data: #{JSON.generate(choices: [{ delta: { content: sequence } }])}\n\n"
+    half = frame.length / 2
+    first = frame[0...half]
+    second = frame[half..]
+    3.times do
+      assert_equal :continue, egress.feed(first)
+      assert_equal :continue, egress.feed(second)
+    end
+    assert_equal :continue, egress.feed(first)
+    assert_equal :stop, egress.feed(second)
+  end
+
+  def test_egress_finish_flushes_incomplete_trailing_fragment_at_stream_end
+    egress = LoopGuard::Egress.new
+    sequence = Array.new(LoopGuard::TEXT_WINDOW) { |i| "token#{i}" }.join(' ')
+    3.times { assert_equal :continue, egress.feed(sequence + ' ') }
+    # JSON-looking incomplete fragment: held until stream end.
+    assert_equal :continue, egress.feed("{#{sequence}")
+    assert_equal :stop, egress.finish
+  end
+
+  def test_egress_request_id_is_captured_from_sse_and_fragmented_payloads
+    egress = LoopGuard::Egress.new
+    frame = "data: #{JSON.generate(id: 'chatcmpl-aaa', choices: [])}\n\n"
+    half = frame.length / 2
+    assert_nil egress.request_id
+    assert_equal :continue, egress.feed(frame[0...half])
+    assert_nil egress.request_id, 'first half alone must not yield a parsed id'
+    assert_equal :continue, egress.feed(frame[half..])
+    assert_equal 'chatcmpl-aaa', egress.request_id
+    assert_equal :continue, egress.feed("data: #{JSON.generate(id: 'chatcmpl-bbb', choices: [])}\n\n")
+    assert_equal 'chatcmpl-aaa', egress.request_id, 'first id wins'
+    egress.reset
+    assert_nil egress.request_id
+  end
+
+  def test_loop_guard_sink_flushes_carry_on_finish_and_captures_id
+    require 'stringio'
+    # Case A (ID callback, fragmented across two writes).
+    out = StringIO.new
+    detector = LoopGuard::Egress.new
+    seen = []
+    sink = LoopGuard::LoopGuardSink.new(out, detector, nil, on_id: ->(id) { seen << id })
+    frame = "data: #{JSON.generate(id: 'chatcmpl-sink', choices: [])}\n\n"
+    half = frame.length / 2
+    sink.write(frame[0...half])
+    sink.write(frame[half..])
+    assert_equal ['chatcmpl-sink'], seen, 'on_id fires exactly once for the completed id'
+    sink.write("data: #{JSON.generate(id: 'chatcmpl-sink', choices: [])}\n\n")
+    assert_equal ['chatcmpl-sink'], seen, 'same id does not fire on_id again'
+
+    # Case B (finish flush trips detection on a held fragment).
+    out = StringIO.new
+    detector = LoopGuard::Egress.new
+    observer = LoopGuard::Egress.new
+    sink = LoopGuard::LoopGuardSink.new(out, detector, observer)
+    sequence = Array.new(LoopGuard::TEXT_WINDOW) { |i| "token#{i}" }.join(' ')
+    3.times { sink.write(sequence + ' ') }
+    sink.write("{#{sequence}")
+    refute_includes out.string, 'finish_reason', 'held fragment must not stop before finish'
+    assert_raises(LoopGuard::Stopped) { sink.finish }
+    assert_includes out.string, 'finish_reason'
+    assert_includes out.string, 'data: [DONE]'
+    assert_equal 'triggered', observer.state
+    assert_nil sink.finish, 'second finish is a no-op after stop'
+  end
 end
