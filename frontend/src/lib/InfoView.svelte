@@ -24,6 +24,26 @@
   const updateBlock = $derived(controls && controls.data ? controls.data.update : null);
   const journal = $derived(Array.isArray(updateBlock?.journal) ? updateBlock.journal : []);
   const logTail = $derived(typeof updateBlock?.log_tail === 'string' ? updateBlock.log_tail : '');
+
+  // ARIA tabs keyboard pattern for the Backends picker: roving tabindex on
+  // the triggers plus Arrow/Home/End on the tablist container (selection
+  // follows focus; no separate activation step for a picker).
+  function onTablistKeydown(event) {
+    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const names = rows.map((r) => r.name);
+    if (names.length === 0) return;
+    const idx = Math.max(0, names.indexOf(selectedName));
+    const next =
+      event.key === 'ArrowRight' ? (idx + 1) % names.length :
+      event.key === 'ArrowLeft' ? (idx - 1 + names.length) % names.length :
+      event.key === 'Home' ? 0 : names.length - 1;
+    picked = names[next];
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.backends-card [role="tab"][aria-selected="true"]');
+      if (el) el.focus();
+    });
+  }
 </script>
 
 <section class="grid cards" aria-label="Info">
@@ -56,9 +76,10 @@
     {#if rows.length === 0}
       <p class="empty">No backends reported.</p>
     {:else}
-      <div class="tabs" role="tablist" aria-label="Backends">
+      <div class="tabs" role="tablist" aria-label="Backends" onkeydown={onTablistKeydown}>
         {#each rows as row (row.name)}
           <button type="button" role="tab" aria-selected={row.name === selectedName ? 'true' : 'false'}
+                  tabindex={row.name === selectedName ? 0 : -1}
                   onclick={() => { picked = row.name; }}>{row.name}</button>
         {/each}
       </div>

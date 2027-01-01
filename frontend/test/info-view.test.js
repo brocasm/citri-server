@@ -24,6 +24,17 @@ test('InfoView renders the Backends card with tablist, table and update badges',
   }
 });
 
+test('Backends tab picker follows the ARIA tabs keyboard pattern', () => {
+  // Roving tabindex: only the selected tab is in the tab order.
+  assert.match(view, /tabindex=\{row\.name === selectedName \? 0 : -1\}/);
+  // Arrow/Home/End navigation lives on the tablist container.
+  assert.match(view, /onkeydown=\{onTablistKeydown\}/);
+  assert.match(view, /function onTablistKeydown\(event\)/);
+  for (const key of ["'ArrowRight'", "'ArrowLeft'", "'Home'", "'End'"]) {
+    assert.ok(view.includes(key), `onTablistKeydown missing ${key}`);
+  }
+});
+
 test('InfoView side-line says the dashboard is checked against RubyGems, not GitHub', () => {
   assert.match(view, /the dashboard against RubyGems/);
   assert.ok(!view.includes('GitHub'), 'InfoView.svelte must not mention GitHub releases');
