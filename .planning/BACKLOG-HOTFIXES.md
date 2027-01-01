@@ -128,9 +128,12 @@ Règle PO (2026-12-24) : **un seul enfant coding-local à la fois** ; toute dema
 - **À investiguer** : SseTest — le keepalive 15 s et la sortie du body en test sont-ils instables (timing) ou un vrai régression du publisher ? ServerInstallerTest — les regex de chemins systemd/OpenRC ne matchent plus la layout actuelle ?
 - **Attendu** : diagnostic (gsd-debug) puis fix ou exclusion documentée ; à dispatcher en série (mono-slot).
 
-### HF28 — Gitea #19 : Dashboard KPI VRAM — CLÔTURÉ (2027-01-01)
-- **Source** : item `Grevire/citri-server` #19 (PO, 2026-12-28) — « Ajouter l'utilisation de la VRAM ».
-- **Statut (2027-01-01)** : CLÔTURÉ sur demande PO — « si déjà faite à clôturer ». Le probe VRAM de production existe (`c3cd632`, gate VRAM supervisor `server.rb:975-993`) mais n'est PAS exposé dans le snapshot `/monitor` ni affiché en KPI frontend (vérifié : zéro référence `vram` côté frontend/recorder). Si la demande KPI d'origine est encore voulue, rouvrir ou recapturer ; sinon rien à faire.
+### HF28 — Gitea #19 : Dashboard KPI VRAM (réouvert 2027-01-01)
+- **Source** : item ouvert `Grevire/citri-server` #19 (PO, 2026-12-28) — « Ajouter l'utilisation de la VRAM ». Clôturé puis réouvert sur demande PO (2027-01-01) : la feature n'est pas faite.
+- **Constat (vérifié 2027-01-01)** : le probe VRAM de production existe (`c3cd632`, gate VRAM supervisor `server.rb:975-993`, sysfs `mem_info_vram_used`) mais n'est PAS exposé dans le snapshot `/monitor` ni affiché en KPI frontend (zéro référence `vram` côté `frontend/` et `recorder.rb`).
+- **Demande** : KPI VRAM sur le dashboard (utilisation VRAM).
+- **À faire** : exposer la donnée VRAM dans le snapshot `/monitor` (recorder/server) puis carte KPI frontend.
+- **Attendu** : gsd-quick (exposition snapshot + carte KPI) ; TDD RED→GREEN ; à dispatcher en série (mono-slot).
 
 ### HF29 — Gitea #20 : modal/popover répartition RAM/VRAM au clic des KPI
 - **Source** : item ouvert `Grevire/citri-server` #20 (PO, 2026-12-28) — au clic des KPI RAM engine et VRAM, afficher en modal ou popover la répartition respectée : Moteur / model / KV Cache / Cache conversation / etc. « Si possible sinon abandonner l'issue » ; mode ponytail, purement cosmétique, pas de sur-ingénierie.
