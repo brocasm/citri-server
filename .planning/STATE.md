@@ -3,18 +3,18 @@ gsd_state_version: "1.0"
 milestone: v1.0
 milestone_name: Live dashboard
 status: executing
-last_updated: "2027-01-01T11:10:34.293Z"
-state_head: 99c821a00fd5b9d50188520fbbf9b51eb56b9ea6
+last_updated: "2027-01-01T12:30:00.000Z"
+state_head: c341da9
 progress:
-  total_phases: 11
-  completed_phases: 6
-  total_plans: 1
-  completed_plans: 0
-last_activity: 2026-12-29
-current_phase: 11
-current_phase_name: Auto-update workflow
-stopped_at: Executing 11-PLAN.md on fix/auto-update-workflow (executor running)
-last_activity_desc: Phase 11 planning artifacts created; executor running
+  total_phases: 16
+  completed_phases: 7
+  total_plans: 2
+  completed_plans: 1
+last_activity: 2027-01-01
+current_phase: 14
+current_phase_name: Loop guard attribution + fragmented egress
+stopped_at: Phase 13 merged on dev (c341da9); Phase 14 planning starting on feat/phase14-loop-guard
+last_activity_desc: Phase 13 recorder/live-contract merged on dev; Phase 14 planning dispatch
 ---
 
 # STATE.md — citri-dashboard
@@ -73,3 +73,36 @@ last_activity_desc: Phase 11 planning artifacts created; executor running
   frontend error codes, CHANGELOG, TDD tests.
 - Planner made no production code changes; no push/PR/merge. Release/deploy
   remains PO gate.
+
+## Phase 13 — Recorder/live contract (Completed 2027-01-01)
+- Merged on dev (c341da9, merge of feat/recorder-live-contract @ 97f83cf + dev reconciliation).
+- Plan 13-PLAN.md checked (PASSED after 1 revision), executed TDD, reviewed (APPROVE WITH NOTES, WARNING fixed 67e9a8a).
+- Independent verification: recorder 56 runs/676 assertions, sse 14/90, router 88/459, router_loop_guard 11/65 — all green on merged tree (Docker ruby:3.3).
+- CHANGELOG conflict resolved (Unreleased entries kept above v0.1.15). Worktree + branch cleaned.
+
+## Phase 14 — Loop guard attribution + fragmented egress (Planning 2027-01-01)
+- Scope from PR #30 audit: request-ID correlation for loop-guard badges (R-63),
+  honest annotation scope for buffered completions (R-64), egress carry buffer for
+  fragmented SSE/JSON frames (R-65). Context: .planning/phases/14-loop-guard-attribution/14-CONTEXT.md.
+- Worktree: .worktrees/phase14-loop-guard on feat/phase14-loop-guard (base c341da9).
+
+## Phase 14 — Loop guard attribution + fragmented egress (Completed 2027-01-01)
+- Merged on dev (ad24357). Plan checked (PASSED after 1 revision), executed TDD (f1a3794, 3b95c6c, 72f5837), reviewed APPROVE WITH NOTES (0 blockers, 2 warnings; W1 Gemfile.lock reverted, W2 unbounded @carry hold tracked as follow-up).
+- Independent verification on merged dev: loop_guard 17/109, router 93/533, sse 14/90, recorder 56/676 — all green. Worktree + branch cleaned.
+
+## Phase 15 — Settings batch atomicity (Planning 2027-01-01)
+- Scope: R-66 batch write path (prefer stage-all-then-commit), R-67 partial-failure tests. Context: .planning/phases/15-settings-atomicity/15-CONTEXT.md.
+- Worktree: .worktrees/phase15-settings on feat/phase15-settings (base ad24357).
+
+## Phase 15 — Settings batch atomicity (Completed 2027-01-01)
+- Merged on dev (2c09046). Plan checked (PASSED after 1 revision), executed TDD (7c0a93f, a1bb3b8, b8987ce), reviewed APPROVE WITH NOTES (0 blockers, 1 WARNING — test redesign recorded as SUMMARY deviation 3; Gemfile.lock residue reverted).
+- Independent verification on merged dev: config 30/225, server 127/549, router 94/542 — all green. set_key byte-identical (zero deleted lines in config.rb diff). Worktree + branch cleaned.
+
+## Phase 16 — Static route hardening + docs reconciliation (Planning 2027-01-01)
+- Scope: R-68 static route hardening (extensionless .html resolution, null-byte rescue, containment preserved), R-69 docs reconciliation of six conflicting docs (public-docs doctrine: no Gitea/private infra). Context: .planning/phases/16-static-route-docs/16-CONTEXT.md.
+- Worktree: .worktrees/phase16-static-route on feat/phase16-static-route (base 2c09046).
+
+## Phase 16 — Static route hardening + docs reconciliation (Completed 2027-01-01)
+- Merged on dev (3032628). Plan checked (PASSED, 0 blockers/warnings), executed (318e855, 38574b1, 32122e4), reviewed APPROVE WITH NOTES (0 blockers, 1 WARNING — Gemfile.lock residue reverted; security defenses preserved, parity held, docs accurate).
+- Independent verification on merged dev: static_build 4/57, middleware 26/309, router 94/542, config 30/225, server 127/549, loop_guard 17/109, sse 14/90, recorder 56/676 — all green. Worktree + branch cleaned.
+- Audit chain 13→14→15→16 CLOSED on dev. PO gates pending: push, PR dev→main, deploy, CHANGELOG Unreleased entry.

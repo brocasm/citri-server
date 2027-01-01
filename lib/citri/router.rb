@@ -26,6 +26,8 @@ module Citri
       MAX_ACTION_BODY = 1024
       # Settings body limit (HF14): same order as the action limit.
       MAX_SETTINGS_BODY = 1024
+      # R-63: bounded ring of guarded response ids for /metrics attribution.
+      LOOP_GUARD_IDS_LIMIT = 50
       # HF14: hot-mutable runtime flags. busy_strict gates cross-model 409s;
       # auto_switch makes /v1/chat/completions switch to the requested engine
       # instead of falling back to the mounted one.
@@ -72,7 +74,9 @@ module Citri
         @loop_guard_ingress = LoopGuard::Ingress.new(threshold: @loop_guard_threshold, similarity: @loop_guard_similarity)
         @loop_guard_egress = LoopGuard::Egress.new
         @loop_guarded_ids = []
-        @loop_guard_pending = 0
+        @loop_guard_overflow = 0
+        @loop_guard_overflow_warned = false
+        @loop_guard_mutex = Mutex.new
       end
 
       def call(env)
@@ -271,11 +275,21 @@ module Citri
       # Issue #31: loop-guard state on /control/status — enabled flag plus
       # per-mode state (idle|warning|triggered). Ingress warning = similar
       # turns in the window but not yet triggered; egress is idle|triggered.
+      # R-63: `attribution` exposes the bounded guarded-id ring (limit /
+      # tracked / overflow) so cap behavior is observable.
       def loop_guard_payload
         {
           'enabled' => @loop_guard_enabled,
           'ingress' => @loop_guard_ingress.state,
-          'egress' => @loop_guard_egress.state
+          'egress' => @loop_guard_egress.state,
+          'attribution' => begin
+            @loop_guard_mutex.synchronize do
+              { 'limit' => LOOP_GUARD_IDS_LIMIT, 'tracked' => @loop_guarded_ids.size,
+                'overflow' => @loop_guard_overflow }
+            end
+          rescue StandardError
+            { 'limit' => LOOP_GUARD_IDS_LIMIT, 'tracked' => 0, 'overflow' => 0 }
+          end
         }
       end
 
@@ -467,7 +481,7 @@ module Citri
       # In-flight bracket around a routed forward: begin/end mirror the
       # supervisor's in-flight count (cut: on >=500 or upstream exception).
       def routed_forward(backend, port, body, env)
-        body = prepare_loop_guard_request(body)
+        body, guarded = prepare_loop_guard_request(body)
         count_routed(backend)
         begin_routed(backend)
         begin
@@ -477,45 +491,79 @@ module Citri
           raise
         end
         end_routed(backend, cut: result.is_a?(Array) && result[0].to_i >= 500)
-        guard_egress(result)
+        guard_egress(result, guarded: guarded)
       end
 
+      # Returns [body, guarded]: `guarded` is true when the request was
+      # detected as a repeated prompt and the body was annotated. The guard
+      # flag rides along so attribution uses the response's own request id
+      # (R-63), never the next live id.
       def prepare_loop_guard_request(body)
-        return body unless @loop_guard_enabled
+        return [body, false] unless @loop_guard_enabled
 
         guarded = @loop_guard_ingress.check(body)
-        return body unless guarded
+        return [body, false] unless guarded
 
-        @loop_guard_pending += 1
-        @loop_guard_ingress.annotate(body)
+        [@loop_guard_ingress.annotate(body), true]
       rescue StandardError
-        body
+        [body, false]
       end
 
-      def guard_egress(result)
+      def guard_egress(result, guarded: false)
         status, headers, body = result
         return result unless @loop_guard_enabled
 
         detector = LoopGuard::Egress.new
         if body.respond_to?(:call)
           [status, headers, Kernel.proc do |out|
+            sink = LoopGuard::LoopGuardSink.new(out, detector, @loop_guard_egress,
+                                                on_id: guarded ? ->(id) { record_loop_guard_id(id) } : nil)
             begin
-              body.call(LoopGuard::LoopGuardSink.new(out, detector, @loop_guard_egress))
+              body.call(sink)
+              sink.finish
             rescue LoopGuard::Stopped
               nil
             end
           end]
         elsif body.is_a?(Array)
-          if detector.feed(body.join) == :stop
+          joined = body.join
+          stopped = detector.feed(joined) == :stop
+          stopped ||= detector.finish == :stop unless stopped
+          record_loop_guard_id(detector.request_id) if guarded && detector.request_id
+          if stopped
             warn('citri-server: loop guard stopped a repeated engine response')
             @loop_guard_egress.mark_stopped
           end
-          result
+          result # buffered responses are never altered (honest limit)
         else
           result
         end
       rescue StandardError
         result
+      end
+
+      # R-63: record a guarded response id in the bounded attribution ring.
+      # String ids only (non-empty, <=256 bytes); dedupe moves to newest;
+      # eviction past the 50 cap increments the overflow counter and warns
+      # once. Best-effort: never raises into the relay path.
+      def record_loop_guard_id(id)
+        return nil unless id.is_a?(String) && !id.empty? && id.bytesize <= 256
+
+        @loop_guard_mutex.synchronize do
+          @loop_guarded_ids.delete(id)
+          @loop_guarded_ids << id
+          if @loop_guarded_ids.size > LOOP_GUARD_IDS_LIMIT
+            @loop_guarded_ids.shift
+            @loop_guard_overflow += 1
+            unless @loop_guard_overflow_warned
+              @loop_guard_overflow_warned = true
+              warn("citri-server: loop guard guarded-id cap (#{LOOP_GUARD_IDS_LIMIT}) reached; oldest attribution dropped")
+            end
+          end
+        end
+        nil
+      rescue StandardError
+        nil
       end
 
       def begin_routed(backend)
@@ -640,19 +688,21 @@ module Citri
         snap.merge(overlay)
       end
 
+      # R-63: badges come only from the guarded-id ring (recorded by
+      # record_loop_guard_id from the guarded response's own request id).
+      # Never adds or removes ids here — projection only.
       def project_loop_guard(snap)
+        ids = @loop_guard_mutex.synchronize { @loop_guarded_ids.dup }
+        return nil if ids.empty?
+
         live = snap['live']
-        if live.is_a?(Hash) && live['id'] && @loop_guard_pending.positive?
-          @loop_guarded_ids << live['id']
-          @loop_guarded_ids.shift while @loop_guarded_ids.size > 50
-          @loop_guard_pending -= 1
-        end
-        live['loop_guarded'] = true if live.is_a?(Hash) && @loop_guarded_ids.include?(live['id'])
+        live['loop_guarded'] = true if live.is_a?(Hash) && ids.include?(live['id'])
         Array(snap['requests']).each do |request|
-          next unless request.is_a?(Hash) && @loop_guarded_ids.include?(request['id'])
+          next unless request.is_a?(Hash) && ids.include?(request['id'])
 
           request['loop_guarded'] = true
         end
+        nil
       rescue StandardError
         nil
       end

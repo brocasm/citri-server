@@ -118,26 +118,34 @@ module Citri
       end
 
       class Egress
+        attr_reader :request_id
+
         def initialize
           @text_tokens = []
           @tool_calls = []
           @stopped = false
+          @carry = +''
+          @request_id = nil
         end
 
         def feed(text_chunk)
           return :stop if @stopped
 
-          text, tools = extract(text_chunk.to_s)
-          tools.each do |signature|
-            @tool_calls << signature
-            @tool_calls.shift while @tool_calls.size > TOOL_WINDOW
-            return stop if consecutive_tools >= TOOL_REPS
-          end
-          text.scan(/\w+/).each do |token|
-            @text_tokens << token
-            @text_tokens.shift while @text_tokens.size > TEXT_WINDOW * TEXT_REPS
-            return stop if repeated_text?
-          end
+          @carry << text_chunk.to_s
+          process_carry(flush: false)
+          return :stop if @stopped
+          :continue
+        rescue StandardError
+          :continue
+        end
+
+        # Stream end: process whatever the carry buffer still holds as one
+        # final unit (held fragments only reach here at stream end).
+        def finish
+          return :stop if @stopped
+
+          process_carry(flush: true)
+          return :stop if @stopped
           :continue
         rescue StandardError
           :continue
@@ -147,6 +155,8 @@ module Citri
           @text_tokens.clear
           @tool_calls.clear
           @stopped = false
+          @carry.clear
+          @request_id = nil
         end
 
         # :idle | :triggered for egress (no intermediate warning state: the
@@ -169,6 +179,55 @@ module Citri
         end
 
         private
+
+        # Slice complete newline-terminated lines out of the carry buffer and
+        # process them; the residual after the last "\n" is processed eagerly
+        # when it is plain text (does not look like JSON) or already parses as
+        # complete JSON, and held otherwise until completed by a later write.
+        # Deliberate contract (plan 14-01): a write boundary inside the
+        # 'data: ' prefix (residual like "da") fails the JSON-shape check and
+        # is processed eagerly as plain text, NOT held — do not "fix" this.
+        def process_carry(flush:)
+          units = []
+          if flush
+            units << @carry.dup unless @carry.empty?
+            @carry.clear
+          else
+            while (index = @carry.index("\n"))
+              units << @carry.slice!(0..index)
+            end
+            unless @carry.empty?
+              stripped = @carry.strip.sub(/\Adata:\s?/, '')
+              if !stripped.start_with?('{', '[')
+                units << @carry.dup
+                @carry.clear
+              else
+                begin
+                  JSON.parse(stripped)
+                  units << @carry.dup
+                  @carry.clear
+                rescue JSON::ParserError, TypeError
+                  # incomplete JSON-looking fragment: hold until next write
+                end
+              end
+            end
+          end
+
+          units.each do |unit|
+            text, tools = extract(unit)
+            tools.each do |signature|
+              @tool_calls << signature
+              @tool_calls.shift while @tool_calls.size > TOOL_WINDOW
+              return stop if consecutive_tools >= TOOL_REPS
+            end
+            text.scan(/\w+/).each do |token|
+              @text_tokens << token
+              @text_tokens.shift while @text_tokens.size > TEXT_WINDOW * TEXT_REPS
+              return stop if repeated_text?
+            end
+          end
+          nil
+        end
 
         def stop
           @stopped = true
@@ -198,6 +257,13 @@ module Citri
           tools = []
           payloads.each do |payload|
             next unless payload.is_a?(Hash)
+
+            # Attribution source (R-63): the first response id wins, exactly
+            # once. The engine reports this same id in observer events and
+            # /metrics live/requests rows.
+            if @request_id.nil? && payload['id'].is_a?(String) && !payload['id'].empty?
+              @request_id = payload['id']
+            end
 
             Array(payload['choices']).each do |choice|
               next unless choice.is_a?(Hash)
@@ -262,11 +328,13 @@ module Citri
       end
 
       class LoopGuardSink
-        def initialize(out, detector, observer = nil)
+        def initialize(out, detector, observer = nil, on_id: nil)
           @out = out
           @detector = detector
           @observer = observer
           @stopped = false
+          @on_id = on_id
+          @captured_id = nil
         end
 
         def write(chunk)
@@ -277,16 +345,51 @@ module Citri
           rescue StandardError
             false
           end
+          # A chunk may carry the response id and trip detection at once:
+          # capture the id even on the stop path.
+          capture_id
           return @out.write(chunk) unless stopped
 
-          # Issue #31 finding 1: report the stop to the router-level detector
-          # so /control/status can observe it (the per-request detector owns
-          # the stream; the instance detector is only the observable).
+          stop_stream!
+        end
+
+        # Stream end: flush the detector's carry buffer. If the held fragment
+        # trips detection, emit the same synthetic stop sequence as write.
+        def finish
+          return nil if @stopped
+
+          stopped = begin
+            @detector.finish == :stop
+          rescue StandardError
+            false
+          end
+          capture_id
+          stop_stream! if stopped
+          nil
+        end
+
+        private
+
+        def stop_stream!
           @observer&.mark_stopped
           @out.write("data: #{JSON.generate('choices' => [{ 'delta' => {}, 'finish_reason' => 'stop' }])}\n\n")
           @out.write("data: [DONE]\n\n")
           @stopped = true
           raise Stopped
+        end
+
+        def capture_id
+          return nil if @on_id.nil?
+          return nil unless @detector.respond_to?(:request_id)
+
+          id = @detector.request_id
+          return nil if id.nil? || id == @captured_id
+
+          @captured_id = id
+          @on_id.call(id)
+          nil
+        rescue StandardError
+          nil
         end
       end
     end

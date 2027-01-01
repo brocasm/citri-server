@@ -134,6 +134,49 @@ module Citri
       ensure
         File.delete(tmp) if tmp && File.exist?(tmp)
       end
+
+      # Phase 15 (R-66): atomic multi-key batch writer — the same staging shape
+      # as set_key generalized to N pairs. All keys are staged in memory over
+      # one UTF-8 read of the conf, then committed with a SINGLE tmp write +
+      # SINGLE rename. Any failure raises Config::Error and leaves the conf
+      # byte-identical (the target is touched only by the final rename; the tmp
+      # is removed in ensure). set_key stays untouched: single-key semantics.
+      def self.set_keys(path, updates)
+        updates.each do |key, _value|
+          unless (KEYS + OPTIONAL).include?(key)
+            raise Error, "cannot write unknown key #{key} (allowed: #{(KEYS + OPTIONAL).join(', ')})"
+          end
+        end
+        unless File.file?(path)
+          raise Error, "cannot write #{path} - missing conf (run: citri-server install)"
+        end
+        return nil if updates.empty?
+
+        body = File.readlines(path, mode: 'r:UTF-8')
+        missing = []
+        updates.each do |key, value|
+          line = "#{key}='#{value}'\n"
+          replaced = false
+          body.map! do |l|
+            next l unless l.match?(/\A#{key}=/)
+            replaced = true
+            line
+          end
+          missing << line unless replaced
+        end
+        unless missing.empty?
+          insert_at = body.rindex { |l| l.match?(/\A[A-Z][A-Z0-9_]*=/) }.to_i + 1
+          missing.each_with_index { |line, i| body.insert(insert_at + i, line) }
+        end
+
+        tmp = "#{path}.#{Process.pid}.tmp"
+        File.write(tmp, body.join, mode: 'w:UTF-8')
+        File.rename(tmp, path)
+      rescue SystemCallError, IOError => e
+        raise Error, "cannot write #{path}: #{e.message}"
+      ensure
+        File.delete(tmp) if tmp && File.exist?(tmp)
+      end
     end
   end
 end

@@ -40,12 +40,16 @@ ENTRY_KEYS = %i[id time duration_s finish prompt_tokens cached_tokens output_tok
                 drafts_offered drafts_accepted cache_key conversation_id
                 cache_session cache_cause].sort.freeze
 LIVE_KEYS = %i[state busy id elapsed_s prompt_tokens prompt_processed prompt_total
-               max_output_tokens output_pieces tok_s phase park cached_tokens].sort.freeze
+               max_output_tokens output_pieces tok_s phase park cached_tokens
+               predicted_ms predicted_n].sort.freeze
+ACTIVE_KEYS = %i[cached_tokens elapsed_s id max_output_tokens output_pieces park phase
+                 progressing prompt_processed prompt_tokens prompt_total state tok_s
+                 predicted_ms predicted_n].sort.freeze
 TOTALS_KEYS = %i[requests prompt_tokens cached_tokens output_tokens cold_cache_total prompt_ms
                  decode_ms drafts_offered drafts_accepted].sort.freeze
 STATS_KEYS = %i[mean median p95 min max n].sort.freeze
-TOP_LEVEL_KEYS = %i[engine live requests requests_kept totals stats
-                    finish_counts time system info].freeze
+TOP_LEVEL_KEYS = %i[active engine finish_counts info live requests requests_kept stats
+                    system time totals].sort.freeze
 
 # Duck-typed Citri engine stand-in. `observe: false` makes respond_to?(:observe)
 # return false so the recorder raises ArgumentError.

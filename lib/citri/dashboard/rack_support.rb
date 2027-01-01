@@ -88,17 +88,17 @@ module Citri
 
         def monitor(env, path)
           target = path == '/monitor' || path == '/monitor/' ? '/index.html' : path['/monitor'.length..]
-          decoded = Rack::Utils.unescape_path(target)
-          segments = decoded.split('/')
-          # Defense in depth over Rack::Files' own validation: never resolve
-          # dot segments or dotfiles below the build root.
-          return not_found if segments.any? { |segment| segment == '.' || segment == '..' || segment.start_with?('.') }
           begin
+            decoded = Rack::Utils.unescape_path(target)
+            segments = decoded.split('/')
+            # Defense in depth over Rack::Files' own validation: never resolve
+            # dot segments or dotfiles below the build root.
+            return not_found if segments.any? { |segment| segment == '.' || segment == '..' || segment.start_with?('.') }
             if File.extname(decoded).empty? && File.file?(File.join(@build_root, "#{decoded}.html"))
               decoded = "#{decoded}.html"
               target = "#{target}.html"
             end
-          rescue ArgumentError # decoded null bytes (audit F8)
+          rescue ArgumentError # decoded null bytes or invalid UTF-8 (audit F8)
             return not_found
           end
           return not_found unless contained_in_build_root?(decoded)

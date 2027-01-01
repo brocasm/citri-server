@@ -6,6 +6,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+- Settings batch writes are atomic: `Config.set_keys` stages every key and commits
+  the whole batch with a single tmp write + rename, so a mid-batch failure leaves
+  the conf file byte-identical and the runtime unchanged (the `500
+  conf_write_failed` response is now truthful).
+- Static route hardening: undecodable percent-encoded `/monitor` paths (invalid
+  UTF-8 such as `%FF`/`%C3`) return 404 before the containment check instead of
+  raising; dot-segment, dotfile, and containment defenses unchanged.
+
+### Added
+- Recorder snapshot gains an additive `active` list: bounded (max 64) in-flight
+  requests with a `progressing` flag (`false` until the first `:progress`).
+- Live and active views expose `predicted_n`/`predicted_ms`, set only from
+  explicit decode progress fields (valid values only; `null` until observed).
+
+### Changed
+- `live` no longer shows a waiting (pre-progress) request: a request becomes
+  live only after its first `:progress`; the FIFO fallback was removed.
+- `cached_tokens` is `null` when no cache measurement was observed (history and
+  `engine_lost` rows); the cumulative cold-cache counter still only counts an
+  explicitly observed numeric zero.
+- Decode UI copy says "pieces", not "tokens" (output_pieces is a piece count).
+
+### Fixed
+- `:resume` and `:checkpoint` events are consumed safely: no warning, no state
+  change, no finish, and no fabricated cache identity.
+- Loop-guard badges now correlate on the guarded request's own response id
+  instead of the next live snapshot id; the guarded-id ring is bounded at 50
+  with an observable `overflow` on `/control/status` `loop_guard.attribution`.
+- Fragmented SSE/JSON egress frames are reassembled across writes and trailing
+  fragments are flushed at stream end. Honest limits unchanged: buffered
+  completions are never interrupted (annotate/detect only), and a streaming stop
+  closes the relay with synthetic stop frames — no upstream cancellation.
+
 ## v0.1.16 — 2027-01-01
 
 ## v0.1.15 — 2027-01-01

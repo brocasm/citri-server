@@ -219,6 +219,42 @@ class BuildRouterDefaultEngineTest < Minitest::Test
     assert_equal 'true', conf['CITRI_BUSY_STRICT']
     refute conf.key?('CITRI_AUTO_SWITCH')
   end
+
+  def test_build_router_persists_settings_batch_with_single_set_keys_call
+    app = build_router_app
+
+    # Record batch calls; fail loudly if the per-key writer is still used.
+    # NOTE: minitest 5.25.5 Object#stub requires a block (the block-less form
+    # crashes on `block[self]`), so the stubs wrap the request below.
+    set_keys_calls = []
+    set_key_calls = []
+    status = nil
+    Citri::Dashboard::Config.stub(:set_keys, lambda { |path, updates|
+      set_keys_calls << [path, updates]
+      nil
+    }) do
+      Citri::Dashboard::Config.stub(:set_key, lambda { |path, key, value|
+        set_key_calls << [path, key, value]
+      }) do
+        status, _headers, = app.call(env_for('/control/settings', method: 'PUT',
+                                             body: '{"busy_strict":true,"auto_switch":true,' \
+                                                   '"default_engine":"muse","loop_guard_enabled":false,' \
+                                                   '"loop_guard_threshold":42,"loop_guard_similarity":0.95}'))
+      end
+    end
+    assert_equal 200, status
+
+    assert_empty set_key_calls, 'server must not call Config.set_key per key anymore'
+    assert_equal 1, set_keys_calls.length, 'server must commit the batch with exactly one set_keys call'
+    path, updates = set_keys_calls.first
+    assert_equal @router_conf, path
+    assert_equal [['CITRI_BUSY_STRICT', 'true'],
+                  ['CITRI_AUTO_SWITCH', 'true'],
+                  ['CITRI_AUTOUP_BACKENDS', 'muse'],
+                  ['CITRI_LOOP_GUARD_ENABLED', 'false'],
+                  ['CITRI_LOOP_GUARD_THRESHOLD', '42'],
+                  ['CITRI_LOOP_GUARD_SIMILARITY', '0.95']], updates
+  end
 end
 
 class ServerDaemonTest < Minitest::Test

@@ -18,7 +18,7 @@ The repository has three independent test suites, one per runtime:
 | --- | --- |
 | Framework | Minitest 5.25.5 (`minitest/autorun` is required by `test/test_helper.rb`) |
 | Runner | Rake `Rake::TestTask` in `Rakefile` (default task `test`) |
-| Test files | `test/*_test.rb` (21 files) |
+| Test files | `test/*_test.rb` (23 files) |
 | Runtime | Ruby `>= 3.2` (`citri-server.gemspec` `required_ruby_version`); CI and the Docker recipes use `ruby:3.3` |
 
 The dev dependencies are declared in `citri-server.gemspec` and pinned in
@@ -54,7 +54,7 @@ Where `/root/.npm` is not writable, prefix the npm commands with
 | --- | --- |
 | Framework | Node.js built-in test runner (`node:test` + `node:assert/strict`) |
 | Runner | `npm test` in `frontend/`, which runs `node --test "test/*.test.js"` |
-| Test files | `frontend/test/*.test.js` (17 files) |
+| Test files | `frontend/test/*.test.js` (26 files) |
 | Node version | Node 22 (pinned by `actions/setup-node` in CI) |
 
 No test framework is installed: `frontend/package.json` has no jest, vitest or
@@ -116,7 +116,7 @@ swap its trailing `rake test` for the `ruby -Ilib:test ...` command you want.
 
 ```bash
 cd frontend
-npm test          # node --test "test/*.test.js" — all 17 files
+npm test          # node --test "test/*.test.js" — all 26 files
 ```
 
 One file at a time by invoking the runner directly:
