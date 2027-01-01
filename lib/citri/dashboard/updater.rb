@@ -6,6 +6,9 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'rbconfig'
+require 'net/http'
+require 'openssl'
+require 'timeout'
 require_relative 'rubygems'
 require_relative 'config'
 require_relative 'recorder'
@@ -14,11 +17,13 @@ require_relative '../router/catalog'
 module Citri
   module Dashboard
     # Manual update runner (info-update-release Task C): fetches the server-
-    # owned gem list from RubyGems, verifies each gem's published SHA-256,
-    # installs side by side via argv `gem install` (no shell), and reports the
-    # contract hash. Never raises; aborts on the first failing gem (earlier
-    # installs stay side by side; old versions remain active). No ENV reads
-    # (no-env gate): the gem list comes from the catalog conf, not the client.
+    # owned gem list from RubyGems, compares each gem's local version + SHA-256
+    # against the RubyGems target (Phase 17 B8-S1), skips gems already
+    # identical (`unchanged`), installs the rest side by side via argv
+    # `gem install` (no shell), and reports the contract hash. Never raises;
+    # aborts on the first failing gem (earlier installs stay side by side; old
+    # versions remain active). No ENV reads (no-env gate): the gem list comes
+    # from the catalog conf, not the client.
     class Updater
       MAX_GEM_BYTES = 20 * 1024 * 1024
       BASE_GEMS = %w[citri-server citri].freeze
@@ -43,32 +48,63 @@ module Citri
 
       INSTALL_LOG_TAIL_MAX = 2048
 
-      def initialize(gems: nil, config_dir: nil, http_get: nil, install: nil, logger: nil)
+      def initialize(gems: nil, config_dir: nil, http_get: nil, install: nil, logger: nil, local_state: nil)
         @gems = gems                       # explicit list for tests; nil = default_gems
         @config_dir = config_dir           # nil = resolve via Config.load; false = no catalog
         @http_get = http_get || ->(url, max_bytes: nil) { RubyGems.get(url, max_bytes: max_bytes) }
         @install = install || method(:gem_install)
         @logger = logger
+        # Local version+SHA probe (Phase 17 B8-S1). Callable contract:
+        # ->(gem) { { version: String, sha: String(64 hex)|nil } | nil }.
+        # Any raise (default or injected) is caught and treated as nil
+        # (unknown -> install).
+        @local_state = local_state || method(:local_state)
       end
 
       # Contract hash; never raises:
-      #   success { ok: true, installed: [{gem:, version:}, ...] }
-      #   failure { ok: false, installed: [...], failed: {gem:, code: ...} }
+      #   success { ok: true, installed: [{gem:, version:}, ...], unchanged: [...]? }
+      #     (`unchanged` present only when non-empty)
+      #   failure { ok: false, installed: [...], failed: {gem:, code:, reason?, log?} }
       def update(on_step: nil)
         installed = []
+        unchanged = []
         current_gem = nil
         Dir.mktmpdir do |dir|
           (@gems || default_gems).uniq.each do |gem|
             current_gem = gem
             gem_started = monotonic_ms
             emit_step(on_step, gem, 'fetching', nil)
-            code, version, sha, bytes = fetch_gem(gem)
+            code, version, sha, bytes, reason = fetch_metadata(gem)
             unless code.nil?
-              emit_step(on_step, gem, 'failed', code)
+              emit_step(on_step, gem, 'failed', failed_detail(code, reason))
               log_outcome(gem: gem, version: nil, outcome: 'failed',
                           code: code, duration_ms: monotonic_ms - gem_started)
-              return { ok: false, installed: installed, failed: { gem: gem, code: code } }
+              return { ok: false, installed: installed,
+                       failed: { gem: gem, code: code, reason: reason } }
             end
+
+            # B8-S1: compare local version + cached .gem SHA-256 against the
+            # RubyGems target before downloading anything. `same` skips the
+            # download and the install entirely (no .gem HTTP request).
+            verdict, detail = compare_local(safe_local_state(gem), version, sha)
+            emit_step(on_step, gem, 'verifying', detail)
+            if verdict == 'same'
+              emit_step(on_step, gem, 'unchanged', version)
+              log_outcome(gem: gem, version: version, outcome: 'unchanged',
+                          duration_ms: monotonic_ms - gem_started)
+              unchanged << { gem: gem, version: version }
+              next
+            end
+
+            code, bytes, reason = download_gem(gem, version)
+            unless code.nil?
+              emit_step(on_step, gem, 'failed', failed_detail(code, reason))
+              log_outcome(gem: gem, version: version, outcome: 'failed',
+                          code: code, duration_ms: monotonic_ms - gem_started)
+              return { ok: false, installed: installed,
+                       failed: { gem: gem, code: code, reason: reason } }
+            end
+
             unless Digest::SHA256.hexdigest(bytes).casecmp?(sha)
               emit_step(on_step, gem, 'failed', 'checksum_mismatch')
               log_outcome(gem: gem, version: version, outcome: 'failed',
@@ -78,7 +114,6 @@ module Citri
             end
 
             path = File.join(dir, "#{gem}-#{version}.gem")
-            emit_step(on_step, gem, 'verifying', "#{version} sha=#{sha[0, 12]}")
             begin
               File.write(path, bytes)
               File.chmod(0o600, path)
@@ -106,10 +141,14 @@ module Citri
                         duration_ms: monotonic_ms - gem_started)
           end
         end
-        { ok: true, installed: installed }
-      rescue StandardError
-        emit_step(on_step, current_gem, 'failed', 'metadata_failed')
-        { ok: false, installed: installed, failed: { gem: current_gem, code: 'metadata_failed' } }
+        result = { ok: true, installed: installed }
+        result[:unchanged] = unchanged unless unchanged.empty?
+        result
+      rescue StandardError => e
+        reason = error_reason(e)
+        emit_step(on_step, current_gem, 'failed', failed_detail('metadata_failed', reason))
+        { ok: false, installed: installed,
+          failed: { gem: current_gem, code: 'metadata_failed', reason: reason } }
       end
 
       # Server-owned, ordered, unique: base gems + catalog engine gems.
@@ -202,29 +241,116 @@ module Citri
         nil
       end
 
-      # Fetch one gem: metadata -> validated version/sha -> bytes (capped).
-      # Returns [nil, version, sha, bytes] on success, or [code, nil, nil, nil]
-      # with code in metadata_failed / download_failed. Never raises.
-      def fetch_gem(gem)
+      # Local installed state for the B8-S1 comparison. RubyGems writes no
+      # checksums.yaml.gz on disk (verified on 3.5.22); the one local artifact
+      # whose SHA-256 equals the RubyGems API `sha` is the cached `.gem`:
+      # spec.cache_file -> <gemdir>/cache/<gem>-<version>.gem. Unknown -> nil
+      # -> install. Never raises.
+      def local_state(gem)
+        specs = Gem::Specification.find_all_by_name(gem)
+        spec = specs.max_by(&:version)
+        return nil unless spec
+
+        sha = nil
+        if spec.cache_file.is_a?(String) && File.file?(spec.cache_file)
+          sha = Digest::SHA256.file(spec.cache_file).hexdigest
+        end
+        { version: spec.version.to_s, sha: sha }
+      rescue StandardError
+        nil
+      end
+
+      # Injected local probe; a raising callable is treated as unknown (nil).
+      def safe_local_state(gem)
+        @local_state.call(gem)
+      rescue StandardError
+        nil
+      end
+
+      # Per-gem verdict + `verifying` detail (verdict-first, <= 64 chars):
+      #   update  : no local spec, or local version differs from target
+      #   same    : version equal AND local sha equals target sha (case-insensitive)
+      #   diff    : version equal AND local sha differs
+      #   unknown : version equal AND local sha unknown
+      # Returns [verdict, detail]; detail = "verdict cur=… tgt=… sha=…" with a
+      # 12-hex prefix of the local sha (or '-' when unknown).
+      def compare_local(local, version, sha)
+        local_version = local.is_a?(Hash) ? local[:version] : nil
+        local_sha = local.is_a?(Hash) ? local[:sha] : nil
+        if local_version.nil? || local_version != version
+          ['update', "update cur=#{local_version || '-'} tgt=#{version} sha=#{sha[0, 12]}"]
+        elsif local_sha.nil?
+          ['unknown', "unknown cur=#{local_version} tgt=#{version} sha=#{sha[0, 12]}"]
+        elsif local_sha.casecmp?(sha)
+          ['same', "same cur=#{local_version} tgt=#{version} sha=#{sha[0, 12]}"]
+        else
+          ['diff', "diff cur=#{local_version} tgt=#{version} sha=#{sha[0, 12]}"]
+        end
+      end
+
+      # Whitelist reason tokens only — never the exception message (no URL or
+      # host leak into result/journal/reply). Tokens: http_<ddd>, too_large,
+      # too_many_redirects, timeout, tls_error, network_error, invalid_json,
+      # invalid_metadata, invalid_download, error.
+      def error_reason(e)
+        return 'invalid_download' if e.is_a?(InvalidDownloadError)
+        return 'invalid_json' if e.is_a?(JSON::ParserError)
+        return 'timeout' if e.is_a?(Net::OpenTimeout) || e.is_a?(Net::ReadTimeout) || e.is_a?(Timeout::Error)
+        return 'tls_error' if e.is_a?(OpenSSL::SSL::SSLError)
+        return 'network_error' if e.is_a?(SystemCallError) || e.is_a?(SocketError) ||
+                                  e.is_a?(IOError) || e.is_a?(EOFError)
+        return 'too_large' if e.is_a?(RuntimeError) && e.message == 'rubygems response too large'
+        return 'too_many_redirects' if e.is_a?(RuntimeError) && e.message == 'too many rubygems redirects'
+
+        msg = e.message.to_s
+        if e.is_a?(RuntimeError) && (m = msg.match(/\Arubygems responded (\d+)\z/))
+          return "http_#{m[1]}"
+        end
+        'error'
+      rescue StandardError
+        'error'
+      end
+
+      # `failed` step detail: "code (reason)" when a reason token exists, else
+      # the bare code. Max = "download_failed (too_many_redirects)" = 36 chars.
+      def failed_detail(code, reason)
+        reason ? "#{code} (#{reason})" : code.to_s
+      end
+
+      # Internal marker: fetched bytes were not a String (contract violation,
+      # never a real exception path — download_gem converts it to invalid_download).
+      class InvalidDownloadError < StandardError; end
+
+      # Fetch gem metadata. Returns [nil, version, sha, bytes, nil] on success
+      # or ['metadata_failed', nil, nil, nil, reason]. Never raises.
+      def fetch_metadata(gem)
         meta = begin
           JSON.parse(@http_get.call("https://rubygems.org/api/v1/gems/#{gem}.json"))
-        rescue StandardError
-          return ['metadata_failed', nil, nil, nil]
+        rescue StandardError => e
+          return ['metadata_failed', nil, nil, nil, error_reason(e)]
         end
         version = meta.is_a?(Hash) && meta['version'].is_a?(String) && meta['version'].match?(VERSION_RE) ? meta['version'] : nil
         sha = meta.is_a?(Hash) && meta['sha'].is_a?(String) && meta['sha'].match?(SHA_RE) ? meta['sha'] : nil
-        return ['metadata_failed', nil, nil, nil] unless version && sha
+        return ['metadata_failed', nil, nil, nil, 'invalid_metadata'] unless version && sha
 
+        [nil, version, sha, nil, nil]
+      rescue StandardError => e
+        ['metadata_failed', nil, nil, nil, error_reason(e)]
+      end
+
+      # Fetch gem bytes (capped). Returns [nil, bytes, nil] on success or
+      # ['download_failed', nil, reason]. Never raises.
+      def download_gem(gem, version)
         bytes = begin
           @http_get.call("https://rubygems.org/gems/#{gem}-#{version}.gem", max_bytes: MAX_GEM_BYTES)
-        rescue StandardError
-          return ['download_failed', nil, nil, nil]
+        rescue StandardError => e
+          return ['download_failed', nil, error_reason(e)]
         end
-        return ['download_failed', nil, nil, nil] unless bytes.is_a?(String)
+        return ['download_failed', nil, 'invalid_download'] unless bytes.is_a?(String)
 
-        [nil, version, sha, bytes]
-      rescue StandardError
-        ['metadata_failed', nil, nil, nil]
+        [nil, bytes, nil]
+      rescue StandardError => e
+        ['download_failed', nil, error_reason(e)]
       end
 
       def signal_group(pid, sig)
