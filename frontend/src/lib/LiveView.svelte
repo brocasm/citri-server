@@ -3,7 +3,7 @@
   import Counter from './Counter.svelte';
   import {
     EM_DASH, LOOP_GUARD_LABEL, TRANSPORT_LABELS, agg, contextInfo, decodeInfo, draftsView, elapsedAnchor,
-    engineStatus, finishCounts, fmt, fmtAge, fmtInt, isColdRow, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
+    engineStatus, finishCounts, fmt, fmtAge, fmtInt, idleLine, isColdRow, phaseBadge, phaseLabel, phaseVariant, prefillInfo, prefillTiming, progressbarAttrs,
     ramInfo, timeLabel, totalsView, tweenDuration
   } from '#lib/derive.js';
 
@@ -88,6 +88,7 @@
   );
   const stateKey = $derived(live ? live.state : 'connecting');
   const ram = $derived(ramInfo(snapshot ? snapshot.system : null));
+  const busy = $derived(!(!live || !live.busy));
   // Stale banner age: whole seconds since the last accepted snapshot.
   // live is null until the first snapshot (prerender) — guard.
   const ageSec = $derived(!live || live.updatedAt === null ? null : Math.max(0, Math.floor((Date.now() - live.updatedAt) / 1000)));
@@ -178,6 +179,7 @@
         <span class={`badge ${phaseVariant(live)}`}>{phaseBadge(live)}</span>
           <span class="timing num"><span>{displayedElapsed}</span><span>{timing.eta}</span></span>
         </div>
+        {#if busy}
         <div class={live?.state === 'prefill' ? 'wip-row active' : 'wip-row'}>
           <Counter
             value={live && finite(live.prompt_processed) ? live.prompt_processed : null}
@@ -198,6 +200,11 @@
           <span class="muted num">{EM_DASH}</span>
           <span class="fg-success">decode</span>
         </div>
+        {:else}
+        <div class="wip-row muted idle">
+          <span class="num">{idleLine(newest ? newest.duration_s : null)}</span>
+        </div>
+        {/if}
         <div class="wip-row muted">
           <span class="num">{contextInfo(live, engine)} context</span>
         </div>

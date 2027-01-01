@@ -186,6 +186,12 @@ export function fmtAge(seconds) {
   return `${Math.floor(seconds)}s`;
 }
 
+// WIP idle line: one muted row replacing the empty prefill/decode counters.
+export function idleLine(lastDurationS, ageSec = null) {
+  const last = isNum(lastDurationS) ? `${lastDurationS.toFixed(2)} s` : EM_DASH;
+  return `Idle — last run ${last}${isNum(ageSec) ? ` · ${fmtAge(ageSec)} ago` : ''}`;
+}
+
 export function timeLabel(epochSeconds) {
   if (!isNum(epochSeconds)) return EM_DASH;
   const d = new Date(epochSeconds * 1000);
