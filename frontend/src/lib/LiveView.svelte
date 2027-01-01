@@ -118,7 +118,7 @@
   <div class="card">
     <div class="label">Server RAM (dashboard+router)</div>
     <div class="value main num">{ram.process} <small>VmRSS</small></div>
-    <p class="side-line">router + dashboard, même process</p>
+    <p class="side-line">router + dashboard, same process</p>
   </div>
   <div class="card">
     <div class="label">Engine RAM (child)</div>

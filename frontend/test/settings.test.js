@@ -54,4 +54,9 @@ test('settings page uses accessible server-backed controls and no localStorage',
   assert.match(page, /step="0\.01"/);
   assert.match(page, /onMount\(\(\) => load\(\)\)/);
   assert.doesNotMatch(page, /localStorage/);
+  // Save/error feedback is a status side-line, not a filled badge — badges
+  // encode engine/request state, not UI feedback (design system: One Signal
+  // Rule). Color comes from the fg-utility classes.
+  assert.match(page, /role="status" class=\{`side-line \$\{messageKind === 'success' \? 'fg-success' : 'fg-danger'\}`\}/);
+  assert.doesNotMatch(page, /class=\{`badge \$\{messageKind/);
 });

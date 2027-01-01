@@ -209,7 +209,7 @@
         onCheckedChange={onBusyStrictChange}
         aria-labelledby="settings-busy-strict-label"
       ><span class="drops-knob"></span></Switch.Root>
-      <span id="settings-busy-strict-label" class="text-muted">Strict mode — refuse cross-model requests (409)</span>
+      <span id="settings-busy-strict-label" class="muted">Strict mode — refuse cross-model requests (409)</span>
     </div>
     <div class="drops-control" style="margin-top:8px;">
       <Switch.Root
@@ -220,7 +220,7 @@
         onCheckedChange={onAutoSwitchChange}
         aria-labelledby="settings-auto-switch-label"
       ><span class="drops-knob"></span></Switch.Root>
-      <span id="settings-auto-switch-label" class="text-muted">Auto-switch — load the requested engine on demand</span>
+      <span id="settings-auto-switch-label" class="muted">Auto-switch — load the requested engine on demand</span>
     </div>
     <div class="controls" style="margin-top:8px; margin-bottom:0;">
       <label for="settings-default-engine">Default engine

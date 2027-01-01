@@ -74,7 +74,7 @@
       <button type="submit" class="btn" disabled={busy}>Save</button>
     </form>
     {#if message}
-      <p role="status" class={`badge ${messageKind === 'success' ? 'success' : 'danger'}`}>{message}</p>
+      <p role="status" class={`side-line ${messageKind === 'success' ? 'fg-success' : 'fg-danger'}`}>{message}</p>
     {/if}
   </section>
 </main>

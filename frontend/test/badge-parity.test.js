@@ -66,7 +66,10 @@ test('engineStatus: engine_lost / non-ready engine_state activates the trace car
   assert.equal(engineStatus({ live: null, engine_state: 'restarting', lost: { total: 0 } }).active, true);
 });
 
-test('app.css pushes header badges to the right', () => {
+test('app.css pushes header badges to the right and wraps on narrow screens', () => {
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   assert.match(css, /\.head\s*\{[^}]*justify-content:\s*space-between/);
+  // Header items (title, theme, settings, stacked badges) must wrap instead
+  // of overflowing on narrow viewports.
+  assert.match(css, /\.head\s*\{[^}]*flex-wrap:\s*wrap/);
 });
