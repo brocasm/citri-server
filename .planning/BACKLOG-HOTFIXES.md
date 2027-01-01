@@ -128,6 +128,22 @@ Règle PO (2026-12-24) : **un seul enfant coding-local à la fois** ; toute dema
 - **À investiguer** : SseTest — le keepalive 15 s et la sortie du body en test sont-ils instables (timing) ou un vrai régression du publisher ? ServerInstallerTest — les regex de chemins systemd/OpenRC ne matchent plus la layout actuelle ?
 - **Attendu** : diagnostic (gsd-debug) puis fix ou exclusion documentée ; à dispatcher en série (mono-slot).
 
+### HF28 — Gitea #19 : Dashboard KPI VRAM
+- **Source** : item ouvert `Grevire/citri-server` #19 (PO, 2026-12-28) — « Ajouter l'utilisation de la VRAM ».
+- **Demande** : KPI VRAM sur le dashboard (utilisation VRAM moteur/modèle).
+- **À investiguer** : source de la donnée VRAM côté backend (le probe VRAM existe déjà côté supervisor — `c3cd632` feat(server): production VRAM probe) ; à exposer dans le snapshot `/monitor` puis carte KPI frontend.
+- **Attendu** : gsd-quick (frontend + exposition snapshot) ou micro-phase si le probe backend doit évoluer ; TDD RED→GREEN ; à dispatcher en série (mono-slot).
+
+### HF29 — Gitea #20 : modal/popover répartition RAM/VRAM au clic des KPI
+- **Source** : item ouvert `Grevire/citri-server` #20 (PO, 2026-12-28) — au clic des KPI RAM engine et VRAM, afficher en modal ou popover la répartition respectée : Moteur / model / KV Cache / Cache conversation / etc. « Si possible sinon abandonner l'issue » ; mode ponytail, purement cosmétique, pas de sur-ingénierie.
+- **À investiguer** : la granularité Moteur/model/KV Cache/Cache conversation existe-t-elle dans les données engine actuelles ? Si oui → popover frontend uniquement ; si non → évaluer citri-core/backend en mode ponytail, sinon abandonner (décision PO).
+- **Attendu** : investigation donnée d'abord, puis gsd-quick frontend (popover) ou abandon documenté ; à dispatcher en série après HF28.
+
+### HF30 — Gitea #27 : bug auto-update — logs et résilience
+- **Source** : item ouvert `Grevire/citri-server` #27 (PO, 2026-12-31) — logs auto-update trop maigres : on voit `installing/fetching/verifying` mais pas QUOI on vérifie (SHA vérifié mais pas la version actuelle, ni si le SHA diffère ; réinstalle même si identique). Le message d'erreur ne dit pas quel élément est en échec. Si les autres éléments ont réussi, le restart peut quand même se faire pour les éléments à jour.
+- **À investiguer** : flux auto-update (`lib/citri` update/autoup logger) — logging par étape avec cible (version actuelle vs cible, SHA attendu vs obtenu), message d'erreur nommant l'élément en échec, politique de restart partiel.
+- **Attendu** : gsd-debug d'abord (comportement observé en prod : « Phase: Failed · 1m 2s »), puis fix gsd-quick ; à dispatcher en série.
+
 ## Arbitrages PO 2026-12-24 (voir 06-PLAN.md pour le détail)
 
 - HF14: implémenter auto-switch (~20 lignes) — pas de toggle fantôme.
