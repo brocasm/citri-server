@@ -29,6 +29,22 @@ This plan writes **no production code itself**. It locks the exact file-level
 changes, behavior contracts, RED/GREEN tests and commands so an execution child
 can implement without asking questions.
 
+## Requirements traceability
+
+The frontmatter `requirements` IDs are defined here against the 13-CONTEXT.md
+"Stage 1 scope" bullets (requirement IDs are phase-local, not in
+`.planning/REQUIREMENTS.md`):
+
+| ID | Requirement (13-CONTEXT.md Stage 1 scope) | Tasks |
+|----|-------------------------------------------|-------|
+| STAGE1-1 | Add additive active-request tracking while retaining the existing `live` compatibility field. | 13-01, 13-03, 13-05, 13-08 |
+| STAGE1-2 | Remove the pre-progress FIFO misidentification (`\|\| @queue.first`). | 13-01 |
+| STAGE1-3 | Preserve bounded memory and the existing shutdown `engine_lost` behavior. | 13-01, 13-03, 13-07 |
+| STAGE1-4 | Preserve unknown cache measurements as `nil`; increment cumulative cold-cache count only for explicit observed zero. | 13-02, 13-07, 13-08 |
+| STAGE1-5 | Handle live and final timing fields explicitly (`predicted_n`/`predicted_ms`; `output_pieces` never presented as tokens). | 13-03, 13-06, 13-08 |
+| STAGE1-6 | Consume `:resume`/`:checkpoint` observations without inventing cache-session identity. | 13-04 |
+| STAGE1-7 | Keep JSON and SSE snapshot shape parity (and the focused regression tests from context bullet 7, carried by the RED/green tests of 13-01..13-07). | 13-05, 13-01..13-07 |
+
 ## <objective>
 
 Correct the Recorder/live observability contract (Stage 1) without expanding
@@ -109,7 +125,10 @@ endpoint, NemoChonk, deploy/live verification/push/PR/merge/tag/release.
 - **`:resume` / `:checkpoint`**: explicit no-op branches in `Recorder#record`
   (`when :resume, :checkpoint then nil` with a comment). No entry mutation, no
   finish, no cache identity, no new keys. `@version` bump and broadcast in
-  `record` stay unconditional (unchanged code path).
+  `record` stay unconditional (unchanged code path). **Locked interpretation**:
+  "map resume/checkpoint observations" in 13-CONTEXT.md is interpreted as
+  "consume without fabricating identity"; upstream exposes no field to map
+  today, so explicit ignore is the honest behavior.
 - **`close()`**: unchanged flow — sets `@closing`, drains `@queue` through
   `handle_engine_lost`, clears `@live_id`. After `close`, `snapshot[:active]`
   is `[]` (derived from `@queue`) and `snapshot[:live]` is idle.
@@ -167,8 +186,13 @@ cd /root/workspace/citri-project/citri-dashboard/.worktrees/recorder-live-contra
 **RED (tests first):**
 
 1. `test/test_helper.rb`:
-   - `TOP_LEVEL_KEYS` gains `:active` (keep sorted order:
-     `%i[active engine finish_counts info live requests requests_kept stats system time totals]`).
+   - Replace the unsorted `TOP_LEVEL_KEYS` (currently
+     `%i[engine live requests requests_kept totals stats finish_counts time system info]`)
+     with the sorted frozen list:
+     `TOP_LEVEL_KEYS = %i[active engine finish_counts info live requests requests_kept stats system time totals].sort.freeze`.
+     (Only `ENTRY_KEYS`/`LIVE_KEYS`/`TOTALS_KEYS` were sorted today; this makes
+     `TOP_LEVEL_KEYS` sorted too, which requires the `recorder_test.rb:151`
+     update listed in step 3.)
    - Add `ACTIVE_KEYS = %i[cached_tokens elapsed_s id max_output_tokens
      output_pieces park phase progressing prompt_processed prompt_tokens
      prompt_total state tok_s].sort.freeze`.
@@ -193,13 +217,20 @@ cd /root/workspace/citri-project/citri-dashboard/.worktrees/recorder-live-contra
      `:start` A, `:start` B, `:progress` A → live A; `:progress` B → live B;
      `:progress` A again → live A; both active rows `progressing true`;
      `active` stays in arrival order `[ID_A, ID_B]`.
-   - `test_bounded_active_matches_in_flight_bound_and_is_copied`:
-     start `IN_FLIGHT_LIMIT + 40` requests → `snap[:active].size ==
+   - `test_bounded_active_matches_in_flight_bound_and_is_copied`: wrap the
+     `IN_FLIGHT_LIMIT + 40` start loop in `quiet do ... end` (matching
+     `test_in_flight_pool_is_bounded` style; 104 starts trigger the warn-once
+     eviction). Then `snap[:active].size ==
      Recorder::IN_FLIGHT_LIMIT`, every row `progressing false`, live idle;
      mutating `snap[:active].first[:state]` and `snap[:active].clear` does not
      affect the next snapshot.
 3. `test/recorder_test.rb` — update existing tests that pin the removed
    fallback (rewrite, never delete coverage):
+   - `test/recorder_test.rb:151` (in
+     `test_finish_records_entry_totals_stats_counts_and_resets_live`): change
+     `assert_equal TOP_LEVEL_KEYS, snap.keys` to
+     `assert_equal TOP_LEVEL_KEYS, snap.keys.sort` (matching `sse_test.rb:108`
+     style; the constant is now sorted).
    - `test_start_sets_live_prefill_state` → replaced by
      `test_start_without_progress_tracks_active_but_keeps_live_idle` above.
    - `test_unknown_ids_duplicate_finish_and_progress_after_finish_ignored`
@@ -214,6 +245,10 @@ cd /root/workspace/citri-project/citri-dashboard/.worktrees/recorder-live-contra
      `live` assertions after `:start` move to the `active` row (sanitized id,
      `prompt_tokens 0`, `max_output_tokens nil`, `progressing false`) and live
      stays idle; assertions after `:progress` on `live` stay as they are.
+   - In that same test (~line 792), rewrite the stale comment
+     `"No :progress yet: live falls back to the oldest queued request ('inf')"`
+     to `"no :progress yet: live stays idle; the request sits in active with progressing false"`
+     (it becomes false under the new contract).
    - Verify `test_live_cached_tokens_is_nil_then_prefill_base` still holds
      unchanged (idle live has `cached_tokens nil`; after progress the live row
      carries `prefill_base`).
@@ -408,10 +443,17 @@ fail on the old behavior), then GREEN command, then full suite.
 ### Task 13-04 — `:resume` and `:checkpoint` accepted and explicitly ignored
 
 - **id**: 13-04
-- **type**: tdd
+- **type**: characterization (contract-lock, expected green before the explicit branch)
 - **files**: `test/recorder_test.rb`, `lib/citri/dashboard/recorder.rb`
 
-**RED (tests first):**
+**RED (characterization — expected green before change):**
+
+`Recorder#record` has no `else` branch and no warn/raise for unknown events:
+`:resume`/`:checkpoint` are already silent no-ops today, so every assertion
+below passes against unmodified code. Run the test BEFORE the GREEN change,
+observe it already passes, and record in the SUMMARY:
+`"RED not observable: fall-through already ignores :resume/:checkpoint; the when branch converts implicit to explicit handling"`.
+Do not force a fake RED; the GREEN step is the explicit-branch diff only.
 
 - `test_resume_and_checkpoint_events_are_ignored_without_raising_or_fabricating_identity`:
   `:start` A (no cache fields), `:progress { id: A, processed: 100, total: 100 }`
@@ -450,7 +492,7 @@ fail on the old behavior), then GREEN command, then full suite.
 ### Task 13-05 — JSON/SSE payload key parity test
 
 - **id**: 13-05
-- **type**: tdd
+- **type**: characterization (contract-lock; expected green after 13-01..13-03)
 - **files**: `test/sse_test.rb` (test-only; production change only if the test
   exposes a real divergence)
 
@@ -462,7 +504,13 @@ fail on the old behavior), then GREEN command, then full suite.
   total: 100 }`, `:progress { field: :content, predicted_n: 12, predicted_ms:
   340.5 }`, `:start` a second waiting id (so `active` has 2 rows with different
   `progressing`), then `:finish` a third request (so `requests` has a row and
-  `totals`/`finish_counts`/`stats` are populated).
+  `totals`/`finish_counts`/`stats` are populated). Emit all events BEFORE
+  `middleware.call(env_for('/metrics/stream'))`; the first `event: snapshot`
+  frame is the initial write (with `FakeStream(limit: 2)` only the retry +
+  initial snapshot frames survive, so the representative state must be present
+  before the SSE body starts). If the test passes immediately, record
+  `"RED not observable: both /metrics and SSE call @recorder.snapshot"` in the
+  SUMMARY.
   - `json = JSON.parse(read_body(middleware.call(env_for('/metrics'))[2]))`.
   - Run the SSE body with `::FakeStream.new(limit: 2)` and parse the first
     `event: snapshot` frame (`sse = JSON.parse(frame.lines[1].sub('data: ', '').strip)`).
@@ -506,7 +554,12 @@ fail on the old behavior), then GREEN command, then full suite.
 2. `frontend/test/derive.test.js`:
    - `decodeInfo` test (around line 200): expected `text: '37 pieces / —'`,
      `aria: 'writing, 37 pieces, percentage unavailable'`, idle
-     `'0 pieces / —'`; keep `pct: null`, `tok_s: EM_DASH`.
+     `'0 pieces / —'`; keep `pct: null`, `tok_s: EM_DASH`. Also flip the extra
+     guard assert at ~line 206
+     (`assert.ok(d.text.includes('tokens'), 'decode text uses "tokens" (HF18)')`)
+     to `includes('pieces')` (or delete it; the inverted derive-hf18 tests
+     already cover includes-style checks), and update the test title's "tokens"
+     wording to "pieces".
    - `progressbarAttrs` decode expectations (around line 447): label and
      valuetext `'writing, 37 pieces, percentage unavailable'`.
 3. Run `npm test` in `frontend/` → RED on those assertions.
@@ -536,10 +589,17 @@ blocker.
 ### Task 13-07 — `close()` flush regression (pending → engine_lost, unknown cache)
 
 - **id**: 13-07
-- **type**: tdd
+- **type**: characterization (expected green after 13-01 + 13-02)
 - **files**: `test/recorder_test.rb` (implementation only if a real gap is found)
 
-**RED:**
+**RED (expected-green characterization):**
+
+This task runs after 13-01 and 13-02, so `snapshot[:active]` and `nil` cache
+semantics already exist and the new assertions may pass immediately. Run these
+tests BEFORE any 13-07 implementation change (none expected) and record in the
+SUMMARY either the failing assertion (a real gap) or
+`"RED not observable: contract already satisfied by 13-01/13-02"` — never force
+a fake RED.
 
 - `test_close_flushes_pending_active_requests_with_unknown_cache`:
   `:start` A + `:progress` A (`processed: 50, total: 100`), `:start` B
@@ -557,18 +617,21 @@ blocker.
   - Second `close` is a no-op: `requests_kept` still 3, no extra rows.
   - A late `:finish` for A after close adds nothing (`requests_kept` still 3) —
     the entry was already flushed out of `@queue`.
-- `test_in_flight_pool_bound_preserved_with_active_tracking`: with
-  `IN_FLIGHT_LIMIT + 10` starts (one progressing), `snap[:active].size ==
+- `test_in_flight_pool_bound_preserved_with_active_tracking`: wrap the
+  `IN_FLIGHT_LIMIT + 10` start loop, the `close` and the snapshots in
+  `quiet do ... end` (the extra start over the bound triggers the warn-once
+  eviction; matches `test_in_flight_pool_is_bounded` style). One start is
+  followed by a `:progress` (progressing); assert `snap[:active].size ==
   IN_FLIGHT_LIMIT`, `close` yields exactly `IN_FLIGHT_LIMIT` `engine_lost`
   rows, each `cached_tokens nil`.
+  - First test also keeps `close` inside `quiet`.
 
-**GREEN**: expected to pass once 13-01/13-02 are in place. If it fails, fix
-`close`/`handle_engine_lost` only (never touch the `IN_FLIGHT_LIMIT` bound,
-the warn-once eviction, or the flush contract).
+**GREEN**: expected to pass once 13-01/13-02 are in place. If it fails for a
+real gap, fix `close`/`handle_engine_lost` only (never touch the
+`IN_FLIGHT_LIMIT` bound, the warn-once eviction, or the flush contract).
 
-**Verify**: RED (before 13-07 assertions exist the tests fail at runtime? these
-are new assertions — run them before touching code to confirm the contract is
-not already met, e.g. `active` being `[]` and `cached_tokens nil`), then GREEN.
+**Verify**: run the new tests first (before any code change) and record the
+outcome per the characterization note above, then run again after any fix.
 
 **Acceptance criteria**:
 - Close flush and bound behavior locked by tests; no false cold-cache
@@ -622,10 +685,14 @@ each with RED then GREEN in Docker), then 13-06 (frontend `npm test`), then
 `git commit -m "fix(recorder): ..." -- lib/citri/dashboard/recorder.rb test/recorder_test.rb test/test_helper.rb test/sse_test.rb`.
 Never commit outside the worktree, never push/PR/merge/tag.
 
-1. RED evidence: for each tdd task, run the single-file Docker command before
-   the implementation change and record the failing assertion names in the
-   SUMMARY (a test that fails for the wrong reason — LoadError, typo, missing
-   helper — is not RED; fix the test first).
+1. RED evidence: for each `type: tdd` task, run the single-file Docker command
+   before the implementation change and record the failing assertion names in
+   the SUMMARY (a test that fails for the wrong reason — LoadError, typo,
+   missing helper — is not RED; fix the test first). For `type:
+   characterization` tasks (13-04, 13-05, 13-07) the contract may already
+   hold: run the test before the change and record either the failing
+   assertion or `"RED not observable: <reason>"` in the SUMMARY instead of
+   forcing a fake RED.
 2. GREEN evidence per task: same command, 0 failures.
 3. Full Ruby suite (final gate, after all Ruby tasks):
 
@@ -676,9 +743,11 @@ docker run --rm \
    (test-enforced deep shape parity).
 7. `close()` still flushes every pending request as `engine_lost` with unknown
    cache, preserves the bound and idempotency, and leaves `active == []`.
-8. Every task has observed RED then GREEN; full Ruby suite (Docker `ruby:3.3`)
-   and frontend suite (`npm test`) pass; dependency-install failure was reported
-   as a blocker rather than bypassed.
+8. Every `type: tdd` task has observed RED then GREEN; characterization tasks
+   (13-04, 13-05, 13-07) record either a RED or an explicit "RED not
+   observable" reason plus GREEN; full Ruby suite (Docker `ruby:3.3`) and
+   frontend suite (`npm test`) pass; dependency-install failure was reported as
+   a blocker rather than bypassed.
 9. Scope fences respected: no loop-guard, settings, auto-update, PR #30 docs,
    core metrics endpoint, NemoChonk, deploy/push/PR/merge/tag/release changes;
    commits only touch the listed files inside the worktree.
