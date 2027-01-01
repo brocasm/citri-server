@@ -197,6 +197,20 @@ class RouterLoopGuardTest < Minitest::Test
     assert_equal :stop, egress.finish
   end
 
+  def test_egress_carry_is_bounded_and_overflow_is_dropped
+    egress = LoopGuard::Egress.new
+    # JSON-looking fragment never completed: carry must stay bounded.
+    chunk = 'x' * 1024
+    200.times { assert_equal :continue, egress.feed("{#{chunk}") }
+    carry_size = egress.instance_variable_get(:@carry).bytesize
+    assert_operator carry_size, :<=, LoopGuard::CARRY_LIMIT,
+                    "carry must stay within CARRY_LIMIT (#{LoopGuard::CARRY_LIMIT}), got #{carry_size}"
+    # After overflow drop, the detector still works on subsequent complete frames.
+    sequence = Array.new(LoopGuard::TEXT_WINDOW) { |i| "tok#{i}" }.join(' ')
+    assert_equal :continue, egress.feed(sequence + "\n")
+    assert_equal :continue, egress.finish
+  end
+
   def test_egress_request_id_is_captured_from_sse_and_fragmented_payloads
     egress = LoopGuard::Egress.new
     frame = "data: #{JSON.generate(id: 'chatcmpl-aaa', choices: [])}\n\n"
