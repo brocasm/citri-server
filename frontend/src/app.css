@@ -254,6 +254,8 @@ html[data-theme="light"] {
   .cum-grid > div { display: flex; flex-direction: column; }
   .cum-grid .value { font-size: 15px; }
   .side-line { color: var(--muted); font-size: 11px; margin: 10px 0 0; }
+  /* Impeccable P1: first-rank KPIs keep .value.main but add the 4px --info rail. */
+  .card.kpi-primary { background: var(--card); border-left: 4px solid var(--info); }
   .finish-line { margin-top: 12px; }
   .finish-line .log-counts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
   .log-counts { color: var(--muted); font-size: 10px; }
