@@ -2,35 +2,37 @@
 gsd_state_version: "1.0"
 milestone: v1.0
 milestone_name: Live dashboard
-current_phase: 11
-current_phase_name: Auto-update workflow
 status: executing
-stopped_at: Executing 11-PLAN.md on fix/auto-update-workflow (executor running)
-last_updated: "2026-12-29T12:00:00.000Z"
-last_activity: 2026-12-29
-last_activity_desc: Phase 11 planning artifacts created; executor running
+last_updated: "2027-01-01T11:10:34.293Z"
+state_head: 99c821a00fd5b9d50188520fbbf9b51eb56b9ea6
 progress:
   total_phases: 11
   completed_phases: 6
   total_plans: 1
   completed_plans: 0
+last_activity: 2026-12-29
+current_phase: 11
+current_phase_name: Auto-update workflow
+stopped_at: Executing 11-PLAN.md on fix/auto-update-workflow (executor running)
+last_activity_desc: Phase 11 planning artifacts created; executor running
 ---
 
 # STATE.md — citri-dashboard
 
 ## Quick Tasks Completed
 
-| Date | Slug | Summary |
-|------|------|---------|
-| 2026-12-23 | 261223-eei | Clean dashboard shutdown with active SSE subscribers (`dcefb24`, 77 runs / 1009 assertions green; PO gate pending: deploy + live verification) |
-| 2026-12-24 | 261224-hf14-settings | HF14 settings busy_strict + auto_switch hot-toggle with conf persistence (`d1b88e5`, 310 runs / 1949 assertions green; auto_switch behavioral, toggles UI; PO gate: live deploy) |
-| 2026-12-24 | q-hf15 | HF15 controls IP/port/requests/uptime per engine (`30b587d`, 322 runs / 1998 assertions green; option b enrichissement direct Router::Server, table frontend) |
-| 2026-12-24 | q-hf16 | HF16 refacto proposal report-only (`da93a62`, 190 lignes; P1 hiérarchie cartes + P2 rename RAM Server; PO gate avant implémentation) |
-| 2026-12-25 | q-hf16-impl | HF16 impl cards hierarchy + Server/Engine RAM split (`4219029`, 325 runs / 2002 assertions green; engine_rss_reader child .ru, 2 cartes RAM) |
-| 2026-12-25 | q-hf18 | HF18 WIP pieces→tokens + phase color peel/juice-dark (`1cf4b02`, 107 frontend / 325 ruby green; color-mix dérivé phaseColor) |
-| 2026-12-25 | q-hf19 | HF19 stats Mio/Kio/Bio/Tio (`2604d4a`, 111 frontend / 325 ruby green; totalsView+RequestsView, contextInfo exact) |
-| 2026-12-25 | q-hf17 | HF17 queued counter routeur + draft issue upstream (`36a49ed`, 329 runs / 2008 assertions green; carte Queued, draft non publié gate PO) |
-| 2026-12-25 | q-hf21 | HF21 cookbook multi-distro + mock engine + fix autoup logger (`4965878`, 334 runs / 2023 assertions green; 9/9 images, 5 images validées run réel) |
+| # | Description | Date | Commit | Status | Directory |
+| --- | ------------- | ------ | -------- | -------- | ----------- |
+| 1 | 261223-eei · Clean dashboard shutdown with active SSE subscribers (`dcefb24`, 77 runs / 1009 assertions green; PO gate pending: deploy + live verification) | 2026-12-23 | — | — | — |
+| 2 | 261224-hf14-settings · HF14 settings busy_strict + auto_switch hot-toggle with conf persistence (`d1b88e5`, 310 runs / 1949 assertions green; auto_switch behavioral, toggles UI; PO gate: live deploy) | 2026-12-24 | — | — | — |
+| 3 | q-hf15 · HF15 controls IP/port/requests/uptime per engine (`30b587d`, 322 runs / 1998 assertions green; option b enrichissement direct Router::Server, table frontend) | 2026-12-24 | — | — | — |
+| 4 | q-hf16 · HF16 refacto proposal report-only (`da93a62`, 190 lignes; P1 hiérarchie cartes + P2 rename RAM Server; PO gate avant implémentation) | 2026-12-24 | — | — | — |
+| 5 | q-hf16-impl · HF16 impl cards hierarchy + Server/Engine RAM split (`4219029`, 325 runs / 2002 assertions green; engine_rss_reader child .ru, 2 cartes RAM) | 2026-12-25 | — | — | — |
+| 6 | q-hf18 · HF18 WIP pieces→tokens + phase color peel/juice-dark (`1cf4b02`, 107 frontend / 325 ruby green; color-mix dérivé phaseColor) | 2026-12-25 | — | — | — |
+| 7 | q-hf19 · HF19 stats Mio/Kio/Bio/Tio (`2604d4a`, 111 frontend / 325 ruby green; totalsView+RequestsView, contextInfo exact) | 2026-12-25 | — | — | — |
+| 8 | q-hf17 · HF17 queued counter routeur + draft issue upstream (`36a49ed`, 329 runs / 2008 assertions green; carte Queued, draft non publié gate PO) | 2026-12-25 | — | — | — |
+| 9 | q-hf21 · HF21 cookbook multi-distro + mock engine + fix autoup logger (`4965878`, 334 runs / 2023 assertions green; 9/9 images, 5 images validées run réel) | 2026-12-25 | — | — | — |
+| 270101-gq2 | Fix issue #31 loop guard: tour-scoped ingress fingerprinting (false positive), warning/triggered states per mode, /control/status loop_guard observability (544 runs vs baseline, no regressions) | 2027-01-01 | dfe87b3 | complete | [270101-gq2-issue31-loop-guard-false-positive](./quick/270101-gq2-issue31-loop-guard-false-positive/) |
 
 ## Phase 3 — CI Release Automation (Planned 2026-12-23)
 - ROADMAP Phase 3 added (R-07..R-11): CI builds frontend+gem at release; GitHub Releases artifact primary, RubyGems optional later.
