@@ -68,7 +68,7 @@ A client `POST /v1/chat/completions` on the public port reaches `Citri::Router::
 
 A dashboard action hits `Router::Server#server_route` (`POST /control/action` requires a JSON content type and a body of at most 1024 bytes). The injected `server_handler` — `Server::Bridge` in production — writes one JSON line to the daemon unix socket with the token read from `CITRI_SERVER_TOKEN_FILE`. `Server::Daemon` validates the token in constant time, allowlists the action (`status start stop restart switch update`), enforces `confirm: true` for `stop restart switch update`, and takes the busy mutex. It then delegates to `SupervisorRunner`, a thin adapter over `Router::Supervisor`, mapping supervisor states to the daemon vocabulary (`active`, `activating`, `inactive`, `failed`). Replies are mapped to HTTP: `invalid_*` → 400, `busy` → 409, `timeout` → 504, others → 502.
 
-`/control/settings` (`GET`/`PUT`) exposes hot-mutable flags (`busy_strict`, `auto_switch`, `default_engine`, loop-guard settings). A `PUT` persists through the injected writer (`Config.set_key`) before mutating runtime state, so a failed write leaves the process unchanged.
+`/control/settings` (`GET`/`PUT`) exposes hot-mutable flags (`busy_strict`, `auto_switch`, `default_engine`, loop-guard settings). A `PUT` validates every field, persists the submitted changes in **one batch** through the injected writer (`Config.set_keys`), and only then mutates runtime state, so a failed write leaves both the conf file and the process unchanged.
 
 ### 5. Supervision
 
@@ -87,9 +87,9 @@ A dashboard action hits `Router::Server#server_route` (`POST /control/action` re
 | `Citri::Dashboard::Recorder` | `lib/citri/dashboard/recorder.rb` | Observe bridge: registers one `engine.observe` block, keeps bounded history (500), totals, live state, stats percentiles, RAM attribution and RubyGems update status behind one mutex + ConditionVariable. |
 | `Citri::Dashboard::Middleware` / `Publisher` | `lib/citri/dashboard/middleware.rb`, `publisher.rb` | Engine-side Rack surface for `/metrics`, `/metrics/stream`, `/monitor*`; `Publisher` restricts the metrics routes to loopback peers. |
 | `Citri::Dashboard::Proxy` | `lib/citri/dashboard/proxy.rb` | Dashboard-side Rack app: serves `/monitor*` from the static build, forwards `/metrics*` to the publisher URL, and translates `/control/*` to daemon socket exchanges. |
-| `Citri::Dashboard::Config` | `lib/citri/dashboard/config.rb` | Strict conf reader/writer (regex over known keys, no eval), plus atomic per-key `set_key`. |
+| `Citri::Dashboard::Config` | `lib/citri/dashboard/config.rb` | Strict conf reader/writer (regex over known keys, no eval), plus atomic per-key `set_key` and batch `set_keys` (all keys staged in memory, single tmp write + rename; a failure raises `Config::Error` and leaves the conf byte-identical). |
 
-Shared Rack helpers live in `lib/citri/dashboard/rack_support.rb` (`HostGuard` for loopback/allow-list authority checks, `StaticBuild` for the `/monitor` build with dot-segment and symlink containment), and chained INT/TERM handling lives in `lib/citri/dashboard/shutdown.rb`.
+Shared Rack helpers live in `lib/citri/dashboard/rack_support.rb` (`HostGuard` for loopback/allow-list authority checks; `StaticBuild` for the `/monitor` build — it rejects dot segments and dotfiles, resolves extensionless paths to `<path>.html` when that file exists, rescues `ArgumentError` from decoded null bytes or invalid UTF-8 before the containment check, and enforces symlink containment against the realpath of the build root), and chained INT/TERM handling lives in `lib/citri/dashboard/shutdown.rb`.
 
 ## Directory structure rationale
 
