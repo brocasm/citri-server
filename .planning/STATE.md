@@ -85,3 +85,11 @@ last_activity_desc: Phase 13 recorder/live-contract merged on dev; Phase 14 plan
   honest annotation scope for buffered completions (R-64), egress carry buffer for
   fragmented SSE/JSON frames (R-65). Context: .planning/phases/14-loop-guard-attribution/14-CONTEXT.md.
 - Worktree: .worktrees/phase14-loop-guard on feat/phase14-loop-guard (base c341da9).
+
+## Phase 14 — Loop guard attribution + fragmented egress (Completed 2027-01-01)
+- Merged on dev (ad24357). Plan checked (PASSED after 1 revision), executed TDD (f1a3794, 3b95c6c, 72f5837), reviewed APPROVE WITH NOTES (0 blockers, 2 warnings; W1 Gemfile.lock reverted, W2 unbounded @carry hold tracked as follow-up).
+- Independent verification on merged dev: loop_guard 17/109, router 93/533, sse 14/90, recorder 56/676 — all green. Worktree + branch cleaned.
+
+## Phase 15 — Settings batch atomicity (Planning 2027-01-01)
+- Scope: R-66 batch write path (prefer stage-all-then-commit), R-67 partial-failure tests. Context: .planning/phases/15-settings-atomicity/15-CONTEXT.md.
+- Worktree: .worktrees/phase15-settings on feat/phase15-settings (base ad24357).
