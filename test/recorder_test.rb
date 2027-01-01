@@ -33,32 +33,122 @@ class RecorderTest < Minitest::Test
     assert_equal 1, engine.observers.size
   end
 
-  def test_start_sets_live_prefill_state
+  def test_start_without_progress_tracks_active_but_keeps_live_idle
     engine = FakeEngine.new
     mono = FakeClock.new(100.0)
     rec = Recorder.new(engine, monotonic_clock: -> { mono.call })
     engine.emit(:start, { id: ID_A, prompt_tokens: 1234, limit: 512 })
 
-    live = rec.snapshot[:live]
-    assert_equal 'prefill', live[:state]
-    assert_equal true, live[:busy]
-    assert_equal ID_A, live[:id]
-    assert_equal 1234, live[:prompt_tokens]
-    assert_equal 0, live[:prompt_processed]
-    assert_equal 1234, live[:prompt_total]
-    assert_equal 512, live[:max_output_tokens]
-    assert_equal 0, live[:output_pieces]
-    assert_equal 0.0, live[:tok_s]
-    assert_equal 'prefill', live[:phase]
+    snap = rec.snapshot
+    live = snap[:live]
+    assert_equal 'idle', live[:state]
+    assert_equal false, live[:busy]
+    assert_nil live[:id]
+    assert_equal 0, live[:prompt_tokens]
+    assert_equal 0.0, live[:elapsed_s]
+    assert_nil live[:max_output_tokens]
     assert_nil live[:park]
     assert_nil live[:cached_tokens]
-    assert_equal 0.0, live[:elapsed_s]
+
+    assert_equal 1, snap[:active].size
+    row = snap[:active].first
+    assert_equal ACTIVE_KEYS, row.keys.sort
+    assert_equal ID_A, row[:id]
+    assert_equal 'prefill', row[:state]
+    assert_equal 'prefill', row[:phase]
+    assert_equal false, row[:progressing]
+    assert_equal 1234, row[:prompt_tokens]
+    assert_equal 0, row[:prompt_processed]
+    assert_equal 1234, row[:prompt_total]
+    assert_equal 512, row[:max_output_tokens]
+    assert_equal 0, row[:output_pieces]
+    assert_equal 0.0, row[:tok_s]
+    assert_nil row[:park]
+    assert_nil row[:cached_tokens]
+    assert_equal 0.0, row[:elapsed_s]
 
     mono.advance(1.5)
-    live = rec.snapshot[:live]
-    assert_in_delta 1.5, live[:elapsed_s], 0.001
-    assert_equal true, live[:busy]
+    snap = rec.snapshot
+    assert_in_delta 1.5, snap[:active].first[:elapsed_s], 0.001
+    assert_equal 'idle', snap[:live][:state]
+    assert_equal false, snap[:live][:busy]
   end
+
+  def test_waiting_request_never_becomes_live_before_first_progress
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+    engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+    engine.emit(:progress, { id: ID_A, processed: 50, total: 100 })
+
+    snap = rec.snapshot
+    assert_equal ID_A, snap[:live][:id]
+    assert_equal [ID_A, ID_B], snap[:active].map { |r| r[:id] }
+    assert_equal true, snap[:active][0][:progressing]
+    assert_equal false, snap[:active][1][:progressing]
+
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
+                           timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
+    snap = rec.snapshot
+    assert_equal 'idle', snap[:live][:state]
+    assert_nil snap[:live][:id]
+    assert_equal [ID_B], snap[:active].map { |r| r[:id] }
+    assert_equal false, snap[:active].first[:progressing]
+
+    engine.emit(:finish, { id: ID_B, finish: 'stop', usage: { prompt_tokens: 200 },
+                           timings: { predicted_n: 7, prompt_ms: 15.0, predicted_ms: 30.0 } })
+    snap = rec.snapshot
+    assert_equal [], snap[:active]
+    assert_equal 'idle', snap[:live][:state]
+  end
+
+  def test_interleaved_progress_moves_live_to_last_progressing_request
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+    engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+
+    engine.emit(:progress, { id: ID_A, processed: 50, total: 100 })
+    assert_equal ID_A, rec.snapshot[:live][:id]
+
+    engine.emit(:progress, { id: ID_B, processed: 50, total: 200 })
+    assert_equal ID_B, rec.snapshot[:live][:id]
+
+    engine.emit(:progress, { id: ID_A, processed: 60, total: 100 })
+    snap = rec.snapshot
+    assert_equal ID_A, snap[:live][:id]
+    assert_equal [ID_A, ID_B], snap[:active].map { |r| r[:id] }
+    assert_equal true, snap[:active][0][:progressing]
+    assert_equal true, snap[:active][1][:progressing]
+  end
+
+  def test_bounded_active_matches_in_flight_bound_and_is_copied
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+
+    quiet do
+      (Recorder::IN_FLIGHT_LIMIT + 40).times do |i|
+        engine.emit(:start, { id: "cmpl-#{i}", prompt_tokens: 10 + i, limit: 8 })
+      end
+    end
+
+    snap = rec.snapshot
+    assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:active].size
+    snap[:active].each { |row| assert_equal false, row[:progressing] }
+    assert_equal 'idle', snap[:live][:state]
+
+    snap[:active].first[:state] = 'tampered'
+    snap[:active].clear
+    fresh = rec.snapshot
+    assert_equal 'prefill', fresh[:active].first[:state]
+    assert_equal Recorder::IN_FLIGHT_LIMIT, fresh[:active].size
+  end
+
+  # Phase 13: :start alone no longer marks a request live — it is tracked in
+  # `active` with progressing false, and `live` stays idle until the first
+  # :progress. The old test_start_sets_live_prefill_state asserted the removed
+  # FIFO fallback and is replaced by test_start_without_progress_tracks_active_
+  # but_keeps_live_idle above.
 
   def test_prefill_progress_uses_first_report_as_baseline
     engine = FakeEngine.new
@@ -148,7 +238,7 @@ class RecorderTest < Minitest::Test
     })
 
     snap = rec.snapshot
-    assert_equal TOP_LEVEL_KEYS, snap.keys
+    assert_equal TOP_LEVEL_KEYS, snap.keys.sort
     entry = snap[:requests].first
     assert_equal ENTRY_KEYS, entry.keys.sort
     assert_equal ID_A, entry[:id]
@@ -247,7 +337,7 @@ class RecorderTest < Minitest::Test
 
     entry = rec.snapshot[:requests].first
     assert_equal 1234, entry[:prompt_tokens]
-    assert_equal 0, entry[:cached_tokens]
+    assert_nil entry[:cached_tokens]
     assert_equal 0, entry[:output_tokens]
     assert_in_delta 0.0, entry[:prompt_ms], 0.001
     assert_in_delta 0.0, entry[:decode_ms], 0.001
@@ -276,7 +366,7 @@ class RecorderTest < Minitest::Test
 
     entry = rec.snapshot[:requests].first
     assert_equal 100, entry[:prompt_tokens]
-    assert_equal 0, entry[:cached_tokens]
+    assert_nil entry[:cached_tokens]
     assert_equal 2, entry[:output_tokens]
     assert_in_delta 50.0, entry[:decode_ms], 0.01
     assert_in_delta 40.0, entry[:decode_tok_s], 0.01
@@ -310,8 +400,10 @@ class RecorderTest < Minitest::Test
       engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
       engine.emit(:progress, { id: ID_B, processed: 5, total: 10 })
       live = rec.snapshot[:live]
-      assert_equal ID_A, live[:id]
-      assert_equal 0, live[:prompt_processed]
+      assert_equal 'idle', live[:state]
+      assert_nil live[:id]
+      assert_equal [ID_A], rec.snapshot[:active].map { |r| r[:id] }
+      assert_equal false, rec.snapshot[:active].first[:progressing]
 
       engine.emit(:finish, { id: ID_A, finish: 'stop' })
       engine.emit(:finish, { id: ID_A, finish: 'stop' })
@@ -370,16 +462,257 @@ class RecorderTest < Minitest::Test
       engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
                              timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
       live = rec.snapshot[:live]
-      assert_equal ID_B, live[:id]
-      assert_equal 'prefill', live[:state]
+      assert_equal 'idle', live[:state]
+      assert_nil live[:id]
+      assert_equal [ID_B], rec.snapshot[:active].map { |r| r[:id] }
+      assert_equal false, rec.snapshot[:active].first[:progressing]
 
       engine.emit(:finish, { id: ID_B, finish: 'stop', usage: { prompt_tokens: 200 },
                              timings: { predicted_n: 7, prompt_ms: 15.0, predicted_ms: 30.0 } })
+      assert_equal [], rec.snapshot[:active]
     end
 
     snap = rec.snapshot
     assert_equal 'idle', snap[:live][:state]
     assert_equal [ID_B, ID_A], snap[:requests].map { |e| e[:id] }
+  end
+
+  # --- Phase 13 (task 13-02): cache honesty — nil vs explicit zero ---------
+
+  def test_missing_usage_on_finish_keeps_cached_tokens_nil
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'error' })
+
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+  end
+
+  def test_missing_cached_details_keeps_nil
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 10 } })
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+
+    engine.emit(:start, { id: ID_B, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_B, finish: 'stop',
+                           usage: { prompt_tokens_details: { cached_tokens: '0' } } })
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+  end
+
+  def test_explicit_zero_usage_and_cache_n_increment_cold_total_once
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop',
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 0 } } })
+    assert_equal 0, rec.snapshot[:requests].first[:cached_tokens]
+    assert_equal 1, rec.snapshot[:totals][:cold_cache_total]
+
+    engine.emit(:start, { id: ID_B, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_B, finish: 'stop', timings: { cache_n: 0 } })
+    assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
+
+    engine.emit(:start, { id: 'warm-c', prompt_tokens: 10 })
+    engine.emit(:finish, { id: 'warm-c', finish: 'stop',
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 5 } } })
+    assert_equal 5, rec.snapshot[:requests].first[:cached_tokens]
+    assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
+    assert_equal 5, rec.snapshot[:totals][:cached_tokens]
+  end
+
+  def test_prefill_rate_treats_unknown_cached_as_zero_without_faking_the_row
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: nil,
+                           timings: { prompt_ms: 100.0 } })
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cached_tokens]
+    # (10 - 0) / 0.1 s = 100.0 tok/s; the row keeps cached_tokens nil.
+    assert_in_delta 100.0, entry[:prefill_tok_s], 0.01
+  end
+
+  def test_cache_cause_handles_nil_cached_tokens_with_lineage
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    # Keyed with no measurement: lineage cause still applies (key_changed).
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10, cache_key: 'k' })
+    engine.emit(:finish, { id: ID_A, finish: 'stop' })
+    assert_equal 'key_changed', rec.snapshot[:requests].first[:cache_cause]
+
+    # Hit row then a nil-measurement row on the same key: prefix_diverged.
+    engine.emit(:start, { id: 'hit-k', prompt_tokens: 10, cache_key: 'k' })
+    engine.emit(:finish, { id: 'hit-k', finish: 'stop',
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 100 } } })
+    assert_nil rec.snapshot[:requests].first[:cache_cause]
+    engine.emit(:start, { id: 'nil-k', prompt_tokens: 10, cache_key: 'k' })
+    engine.emit(:finish, { id: 'nil-k', finish: 'stop' })
+    assert_equal 'prefix_diverged', rec.snapshot[:requests].first[:cache_cause]
+
+    # Prior nil row then explicit zero on a cache_session: cold_start.
+    engine.emit(:start, { id: 'nil-s', prompt_tokens: 10, cache_session: 3 })
+    engine.emit(:finish, { id: 'nil-s', finish: 'stop', cache_session: 3 })
+    assert_nil rec.snapshot[:requests].first[:cached_tokens]
+    engine.emit(:start, { id: 'zero-s', prompt_tokens: 10, cache_session: 3 })
+    engine.emit(:finish, { id: 'zero-s', finish: 'stop', cache_session: 3,
+                           usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 0 } } })
+    assert_equal 'cold_start', rec.snapshot[:requests].first[:cache_cause]
+  end
+
+  def test_engine_lost_keeps_cached_unknown_and_never_counts_cold
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 10 })
+    rec.close
+
+    entry = rec.snapshot[:requests].first
+    assert_equal 'engine_lost', entry[:finish]
+    assert_nil entry[:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cached_tokens]
+    assert_equal 0, rec.snapshot[:totals][:cold_cache_total]
+  end
+
+  # --- Phase 13 (task 13-04): :resume / :checkpoint consumed, never fabricated
+  # Characterization: the fall-through already ignores these events silently,
+  # so this test passes before the explicit `when :resume, :checkpoint` branch;
+  # the branch converts implicit handling to explicit.
+
+  def test_resume_and_checkpoint_events_are_ignored_without_raising_or_fabricating_identity
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 8 })
+    engine.emit(:progress, { id: ID_A, processed: 100, total: 100 })
+    live = rec.snapshot[:live]
+    assert_equal ID_A, live[:id]
+    assert_nil live[:park]
+
+    captured = StringIO.new
+    old_stderr = $stderr
+    $stderr = captured
+    begin
+      engine.emit(:resume, { id: ID_A, cache_session: 7, cache_key: 'k',
+                             conversation_id: 'c', usage: { prompt_tokens: 1 } })
+      engine.emit(:checkpoint, { id: ID_A, cache_session: 7, cache_key: 'k',
+                                 conversation_id: 'c' })
+      engine.emit(:resume, { id: 'unknown' })
+    ensure
+      $stderr = old_stderr
+    end
+    assert_equal '', captured.string # no 'observer failed' warning: explicit handling, not a rescued exception
+
+    snap = rec.snapshot
+    assert_equal 0, snap[:requests_kept]
+    assert_equal({}, snap[:finish_counts]) # never a finish
+    assert_equal ID_A, snap[:live][:id]
+    assert_nil snap[:live][:park]
+    row = snap[:active].first
+    assert_equal ID_A, row[:id]
+    assert_nil row[:park]
+    assert_equal ACTIVE_KEYS, row.keys.sort
+
+    engine.emit(:finish, { id: ID_A, finish: 'stop' })
+    entry = rec.snapshot[:requests].first
+    assert_nil entry[:cache_key] # no identity fabrication
+    assert_nil entry[:conversation_id]
+    assert_nil entry[:cache_session]
+  end
+
+  # --- Phase 13 (task 13-03): predicted_n / predicted_ms mapping -----------
+
+  def test_decode_progress_maps_predicted_n_and_predicted_ms
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 256 })
+    engine.emit(:progress, { id: ID_A, processed: 100, total: 100 })
+
+    live = rec.snapshot[:live]
+    assert_nil live[:predicted_n]
+    assert_nil live[:predicted_ms]
+    assert_equal LIVE_KEYS, live.keys.sort
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: 12, predicted_ms: 340.5 })
+    live = rec.snapshot[:live]
+    assert_equal 12, live[:predicted_n]
+    assert_equal 340.5, live[:predicted_ms]
+    assert_equal 1, live[:output_pieces]
+    assert_equal LIVE_KEYS, live.keys.sort
+
+    active = rec.snapshot[:active].first
+    assert_equal 12, active[:predicted_n]
+    assert_equal 340.5, active[:predicted_ms]
+    assert_equal true, active[:progressing]
+    assert_equal ACTIVE_KEYS, active.keys.sort
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: 20, predicted_ms: 610.256 })
+    live = rec.snapshot[:live]
+    assert_equal 20, live[:predicted_n]
+    assert_equal 610.26, live[:predicted_ms] # 2-decimal rounding
+
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
+                           timings: { predicted_n: 20, predicted_ms: 610.256 } })
+    live = rec.snapshot[:live]
+    assert_equal 'idle', live[:state]
+    assert_nil live[:predicted_n]
+    assert_nil live[:predicted_ms]
+    assert_equal LIVE_KEYS, live.keys.sort
+  end
+
+  def test_invalid_predicted_fields_keep_previous_values
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 256 })
+    engine.emit(:progress, { id: ID_A, processed: 100, total: 100 })
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: '12', predicted_ms: Float::NAN })
+    live = rec.snapshot[:live]
+    assert_nil live[:predicted_n]
+    assert_nil live[:predicted_ms]
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: 12, predicted_ms: 340.5 })
+    engine.emit(:progress, { id: ID_A, field: :content })
+    live = rec.snapshot[:live]
+    assert_equal 12, live[:predicted_n]
+    assert_equal 340.5, live[:predicted_ms]
+
+    engine.emit(:progress, { id: ID_A, field: :content, predicted_n: -1, predicted_ms: Float::INFINITY })
+    live = rec.snapshot[:live]
+    assert_equal 12, live[:predicted_n]
+    assert_equal 340.5, live[:predicted_ms]
+  end
+
+  def test_final_entry_still_maps_predicted_n_and_predicted_ms_into_output_tokens_and_decode_ms
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 256 })
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: nil,
+                           timings: { predicted_n: 42, predicted_ms: 1000.0 } })
+    entry = rec.snapshot[:requests].first
+    assert_equal 42, entry[:output_tokens]
+    assert_in_delta 1000.0, entry[:decode_ms], 0.01
+    assert_equal ENTRY_KEYS, entry.keys.sort
+
+    engine.emit(:start, { id: ID_B, prompt_tokens: 100, limit: 256 })
+    engine.emit(:finish, { id: ID_B, finish: 'stop', usage: nil })
+    entry = rec.snapshot[:requests].first
+    assert_equal 0, entry[:output_tokens]
+    assert_in_delta 0.0, entry[:decode_ms], 0.01
+
+    engine.emit(:start, { id: 'bad-t', prompt_tokens: 100, limit: 256 })
+    engine.emit(:finish, { id: 'bad-t', finish: 'stop', usage: nil,
+                           timings: { predicted_n: 'x', predicted_ms: Float::INFINITY } })
+    entry = rec.snapshot[:requests].first
+    assert_equal 0, entry[:output_tokens]
+    assert_in_delta 0.0, entry[:decode_ms], 0.01
   end
 
   def test_progress_of_queued_request_updates_its_own_pool_entry
@@ -451,8 +784,14 @@ class RecorderTest < Minitest::Test
         engine.emit(:start, { id: 'cmpl-dup', prompt_tokens: 10 + i, limit: 8 })
       end
 
-      # Bounded pool => the live entry is still the progressing one.
-      assert_equal 'cmpl-dup', rec.snapshot[:live][:id]
+      # Bounded pool: the FIFO fallback evicted the progressing entry, so the
+      # remaining same-id entries are all waiting (progressing false) and live
+      # stays idle (Phase 13: a pre-progress request is never rendered busy).
+      snap = rec.snapshot
+      assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:active].size
+      snap[:active].each { |row| assert_equal false, row[:progressing] }
+      assert_equal 'idle', snap[:live][:state]
+      assert_nil snap[:live][:id]
       rec.close
       snap = rec.snapshot
       # Bounded pool => close flushes exactly IN_FLIGHT_LIMIT engine_lost entries.
@@ -630,11 +969,12 @@ class RecorderTest < Minitest::Test
     assert_equal 2, rec.snapshot[:requests].size
     assert_equal 5, rec.snapshot[:totals][:requests]
 
-    # Engine loss fabricates a zero-valued history row; that is not observed
-    # cold-cache usage and must not inflate the cumulative counter.
+    # Engine loss keeps the cache measurement unknown (nil row); that is not
+    # observed cold-cache usage and must not inflate the cumulative counter.
     engine.emit(:start, { id: 'interrupted', prompt_tokens: 10 })
     rec.close
     assert_equal 'engine_lost', rec.snapshot[:requests].first[:finish]
+    assert_nil rec.snapshot[:requests].first[:cached_tokens]
     assert_equal 6, rec.snapshot[:totals][:requests]
     assert_equal 2, rec.snapshot[:totals][:cold_cache_total]
   end
@@ -747,10 +1087,14 @@ class RecorderTest < Minitest::Test
       })
       sanitized_id = 'id' + ('y' * 254)
       live = rec.snapshot[:live]
-      assert_equal sanitized_id, live[:id]
-      assert_operator live[:id].bytesize, :<=, 256
-      assert_equal 0, live[:prompt_tokens]
-      assert_nil live[:max_output_tokens]
+      assert_equal 'idle', live[:state]
+      assert_nil live[:id]
+      row = rec.snapshot[:active].first
+      assert_equal sanitized_id, row[:id]
+      assert_operator row[:id].bytesize, :<=, 256
+      assert_equal 0, row[:prompt_tokens]
+      assert_nil row[:max_output_tokens]
+      assert_equal false, row[:progressing]
 
       engine.emit(:progress, { id: sanitized_id, processed: 'abc', total: Float::NAN })
       live = rec.snapshot[:live]
@@ -783,8 +1127,8 @@ class RecorderTest < Minitest::Test
       assert_equal 0, rec.snapshot[:live][:prompt_tokens]
 
       engine.emit(:start, { id: String.new("abc\xff", encoding: Encoding::ASCII_8BIT).force_encoding('UTF-8'), prompt_tokens: 5, limit: 8 })
-      # No :progress yet: live falls back to the oldest queued request ('inf');
-      # a :progress for 'abc' disambiguates the live request (report §b).
+      # no :progress yet: live stays idle; the request sits in active with
+      # progressing false; a :progress for 'abc' disambiguates the live request.
       engine.emit(:progress, { id: 'abc', processed: 1, total: 5 })
       live = rec.snapshot[:live]
       assert_equal 'abc', live[:id]
@@ -997,7 +1341,7 @@ class RecorderTest < Minitest::Test
     assert_equal 'engine_lost', entry[:finish]
     assert_equal 'EngineLost', entry[:error_class]
     assert_equal 1234, entry[:prompt_tokens]
-    assert_equal 0, entry[:cached_tokens]
+    assert_nil entry[:cached_tokens]
     assert_equal 0, entry[:output_tokens]
     assert_equal 0.0, entry[:prompt_ms]
     assert_equal 0.0, entry[:decode_ms]
@@ -1093,5 +1437,79 @@ class RecorderTest < Minitest::Test
     assert_equal %w[engine_lost engine_lost], snap[:requests].map { |e| e[:finish] }
     assert_equal({ 'engine_lost' => 2 }, snap[:finish_counts])
     assert_equal 'idle', snap[:live][:state]
+  end
+
+  # --- Phase 13 (task 13-07): close() flush regression ----------------------
+  # Characterization: after 13-01 + 13-02 the contract (active == [], engine_lost
+  # rows with nil cached_tokens, no cold counting) already holds; these tests lock
+  # it and must pass before any further change.
+
+  def test_close_flushes_pending_active_requests_with_unknown_cache
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    quiet do
+      engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+      engine.emit(:progress, { id: ID_A, processed: 50, total: 100 })
+      engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+      engine.emit(:start, { id: 'cmpl-cccccccccccccccccccccccc', prompt_tokens: 300, limit: 30 })
+      rec.close
+    end
+
+    snap = rec.snapshot
+    assert_equal 3, snap[:requests_kept]
+    assert_equal({ 'engine_lost' => 3 }, snap[:finish_counts])
+    assert_equal ['cmpl-cccccccccccccccccccccccc', ID_B, ID_A], snap[:requests].map { |e| e[:id] }
+
+    snap[:requests].each do |entry|
+      assert_equal 'engine_lost', entry[:finish]
+      assert_equal 'EngineLost', entry[:error_class]
+      assert_nil entry[:cached_tokens]
+      assert_equal 0, entry[:output_tokens]
+      assert_in_delta 0.0, entry[:prompt_ms], 0.001
+      assert_in_delta 0.0, entry[:decode_ms], 0.001
+      assert_equal 0, entry[:drafts_offered]
+      assert_equal 0, entry[:drafts_accepted]
+      assert_equal ENTRY_KEYS, entry.keys.sort
+    end
+
+    assert_equal 3, snap[:totals][:requests]
+    assert_equal 0, snap[:totals][:cold_cache_total]
+    assert_equal 0, snap[:totals][:cached_tokens]
+    assert_equal 600, snap[:totals][:prompt_tokens] # 100 + 200 + 300
+
+    assert_equal 'idle', snap[:live][:state]
+    assert_nil snap[:live][:id]
+    assert_equal false, snap[:live][:busy]
+    assert_equal [], snap[:active]
+
+    # Second close is a no-op: no extra rows.
+    quiet { rec.close }
+    snap = rec.snapshot
+    assert_equal 3, snap[:requests_kept]
+
+    # A late :finish for A after close adds nothing (already flushed out).
+    engine.emit(:finish, { id: ID_A, finish: 'stop' })
+    snap = rec.snapshot
+    assert_equal 3, snap[:requests_kept]
+  end
+
+  def test_in_flight_pool_bound_preserved_with_active_tracking
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+
+    quiet do
+      (Recorder::IN_FLIGHT_LIMIT + 10).times do |i|
+        engine.emit(:start, { id: "cmpl-#{i}", prompt_tokens: 10 + i, limit: 8 })
+      end
+      engine.emit(:progress, { id: "cmpl-#{Recorder::IN_FLIGHT_LIMIT + 9}", processed: 1, total: 49 })
+      snap = rec.snapshot
+      assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:active].size
+      assert_equal 1, snap[:active].count { |r| r[:progressing] }
+      rec.close
+      snap = rec.snapshot
+      assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:requests_kept]
+      assert_equal({ 'engine_lost' => Recorder::IN_FLIGHT_LIMIT }, snap[:finish_counts])
+      snap[:requests].each { |entry| assert_nil entry[:cached_tokens] }
+    end
   end
 end

@@ -24,7 +24,8 @@ module Citri
       IDLE_LIVE = {
         state: 'idle', busy: false, id: nil, elapsed_s: 0.0, prompt_tokens: 0,
         prompt_processed: 0, prompt_total: 0, max_output_tokens: nil,
-        output_pieces: 0, tok_s: 0.0, phase: nil, park: nil, cached_tokens: nil
+        output_pieces: 0, tok_s: 0.0, phase: nil, park: nil, cached_tokens: nil,
+        predicted_n: nil, predicted_ms: nil
       }.freeze
 
       EMPTY_STATS = { mean: 0.0, median: 0.0, p95: 0.0, min: 0.0, max: 0.0, n: 0 }.freeze
@@ -82,8 +83,10 @@ module Citri
         # Bounded FIFO pool of in-flight requests (arrival order). @live_id is
         # the id of the request that LAST emitted :progress (the one holding the
         # engine slot).
-        # shortcut: FIFO fallback approximates the slot holder until the first
-        # :progress; upgrade when upstream exposes slot acquisition (citri >= 0.2.0).
+        # Live view renders only a request that emitted :progress (the slot
+        # holder). Waiting requests stay in `active` with progressing: false and
+        # are never rendered as busy. Upgrade when upstream exposes slot
+        # acquisition (:start ordering) if tighter attribution becomes possible.
         @queue = []
         @live_id = nil
         @evict_warned = false
@@ -166,6 +169,7 @@ module Citri
           when :start then handle_start(fields)
           when :progress then handle_progress(fields)
           when :finish then handle_finish(fields)
+          when :resume, :checkpoint then nil # accepted, explicitly ignored: no state change, no cache identity, never a finish
           end
           @version += 1
           @cv.broadcast
@@ -177,13 +181,19 @@ module Citri
       def snapshot(all_requests: false, limit: nil)
         now = @monotonic_clock.call
         active = nil
+        active_rows = []
         kept = 0
         entries = nil
         totals = nil
         last_prompt = 0
         @lock.synchronize do
-          queued = @queue.find { |e| e[:id] == @live_id } || @queue.first
+          # `live` is only the tracked entry that emitted :progress (the one
+          # holding the engine slot); a pre-progress/queued request is never
+          # rendered busy (Phase 13: the FIFO fallback was removed).
+          queued = @live_id ? @queue.find { |e| e[:id] == @live_id } : nil
+          queued = nil if queued && !queued[:progressing]
           active = queued && queued.dup
+          active_rows = @queue.map { |e| active_row(e, now) }
           kept = @history.size
           entries = @history.map(&:dup)
           totals = @totals.dup
@@ -206,6 +216,7 @@ module Citri
         {
           engine: @engine_info.dup,
           live: build_live(active, last_prompt, now),
+          active: active_rows,
           requests: requests,
           requests_kept: kept,
           totals: totals,
@@ -251,7 +262,9 @@ module Citri
           prefill_t0: nil, prefill_base: nil, output_pieces: 0,
           park: opt_int(fields, :cache_session),
           cache_key: opt_string(fields, :cache_key),
-          conversation_id: opt_string(fields, :conversation_id)
+          conversation_id: opt_string(fields, :conversation_id),
+          predicted_n: nil, predicted_ms: nil,
+          progressing: false
         }
       end
 
@@ -264,14 +277,22 @@ module Citri
         return unless entry
 
         # :progress is the only observer-visible proof the request holds the
-        # engine slot, so it becomes the live request.
+        # engine slot, so it becomes the live request; the first accepted
+        # :progress also marks progression (never flips back).
         @live_id = short_id
+        entry[:progressing] = true
 
         if fields.key?(:field)
           entry[:state] = 'decode'
           entry[:phase] = PHASES[fields[:field]]
           entry[:output_pieces] += 1
           entry[:processed] = entry[:total]
+          # Decode progress carries explicit predicted fields; only valid
+          # values update, and they never feed output_pieces semantics.
+          pn = fields[:predicted_n]
+          entry[:predicted_n] = pn if pn.is_a?(Integer) && pn >= 0
+          pm = fields[:predicted_ms]
+          entry[:predicted_ms] = pm.to_f.round(2) if pm.is_a?(Numeric) && pm.finite? && pm >= 0
         elsif fields.key?(:processed)
           return if entry[:state] == 'decode'
 
@@ -310,13 +331,14 @@ module Citri
                                  elsif timings && timings[:cache_n].is_a?(Integer)
                                    timings[:cache_n]
                                  end
-        # Keep the existing row/totals fallback for compatibility, but never
-        # classify missing cache measurements as cold in the cumulative count.
-        cached_tokens = observed_cached_tokens || 0
+        # Cache honesty (Phase 13): a missing cache measurement stays nil in
+        # the row (never a fabricated 0); the cumulative cold counter only
+        # counts an explicitly observed numeric zero.
+        cached_tokens = observed_cached_tokens
         output_tokens = timings && timings[:predicted_n].is_a?(Integer) ? timings[:predicted_n] : 0
         prompt_ms = num_value(timings && timings[:prompt_ms], 0.0)
         decode_ms = num_value(timings && timings[:predicted_ms], 0.0)
-        prefill_tok_s = prompt_ms > 0 ? ((prompt_tokens - cached_tokens) / (prompt_ms / 1000.0)).round(2) : 0.0
+        prefill_tok_s = prompt_ms > 0 ? ((prompt_tokens - (cached_tokens || 0)) / (prompt_ms / 1000.0)).round(2) : 0.0
         rate = timings && timings[:predicted_per_second]
         decode_tok_s = (rate.is_a?(Numeric) && rate.finite?) ? rate.to_f.round(2) : 0.0
         drafts_offered = timings && timings[:draft_n].is_a?(Integer) ? timings[:draft_n] : 0
@@ -344,7 +366,9 @@ module Citri
         @history.shift while @history.size > @history_limit
         @totals[:requests] += 1
         @totals[:prompt_tokens] += entry[:prompt_tokens]
-        @totals[:cached_tokens] += entry[:cached_tokens]
+        # nil rows add 0 to the running sum: totals.cached_tokens is the sum of
+        # observed values only, never a fabricated zero.
+        @totals[:cached_tokens] += (entry[:cached_tokens] || 0)
         @totals[:cold_cache_total] += 1 if observed_cached_tokens == 0
         @totals[:output_tokens] += entry[:output_tokens]
         @totals[:prompt_ms] += entry[:prompt_ms]
@@ -356,7 +380,9 @@ module Citri
 
       # The in-flight request at shutdown: a zero-usage history entry so the
       # requests table and totals count it instead of losing it. No usage was
-      # ever observed, so every usage-derived field is 0/nil — never fabricated.
+      # ever observed, so every usage-derived field is 0/nil — the cached
+      # measurement stays unknown (nil), never a fabricated zero, and the
+      # cold-cache counter is untouched.
       def handle_engine_lost(req)
         return unless req
 
@@ -364,7 +390,7 @@ module Citri
           id: req[:id], time: req[:wall_time],
           duration_s: (@monotonic_clock.call - req[:started_at]).round(3),
           finish: 'engine_lost',
-          prompt_tokens: req[:prompt_tokens], cached_tokens: 0, output_tokens: 0,
+          prompt_tokens: req[:prompt_tokens], cached_tokens: nil, output_tokens: 0,
           prompt_ms: 0.0, decode_ms: 0.0,
           prefill_tok_s: 0.0, decode_tok_s: 0.0,
           error_class: 'EngineLost',
@@ -381,15 +407,17 @@ module Citri
       end
 
       def compute_cache_cause(cached_tokens, cache_key, cache_session)
-        return nil if cached_tokens > 0
+        # nil-safe: only an observed positive measurement short-circuits; a nil
+        # measurement still gets its lineage cause from prior rows.
+        return nil if cached_tokens.is_a?(Integer) && cached_tokens > 0
 
         if cache_key.nil? && !cache_session.nil?
           prior = find_prior(:cache_session, cache_session)
-          return (prior && prior[:cached_tokens] > 0) ? 'prefix_diverged' : 'cold_start'
+          return (prior && prior[:cached_tokens].is_a?(Integer) && prior[:cached_tokens] > 0) ? 'prefix_diverged' : 'cold_start'
         end
         unless cache_key.nil?
           prior = find_prior(:cache_key, cache_key)
-          return (prior && prior[:cached_tokens] > 0) ? 'prefix_diverged' : 'key_changed'
+          return (prior && prior[:cached_tokens].is_a?(Integer) && prior[:cached_tokens] > 0) ? 'prefix_diverged' : 'key_changed'
         end
         nil
       end
@@ -403,22 +431,45 @@ module Citri
       def build_live(active, last_prompt, now)
         return IDLE_LIVE.merge(prompt_tokens: last_prompt) unless active
 
-        tok_s = if active[:state] == 'decode'
-                  nil
-                elsif active[:prefill_t0] && now > active[:prefill_t0]
-                  ((active[:processed] - active[:prefill_base]) / (now - active[:prefill_t0])).round(2)
-                else
-                  0.0
-                end
         {
           state: active[:state], busy: true, id: active[:id],
           elapsed_s: (now - active[:started_at]).round(3),
           prompt_tokens: active[:prompt_tokens],
           prompt_processed: active[:processed], prompt_total: active[:total],
           max_output_tokens: active[:max_output_tokens],
-          output_pieces: active[:output_pieces], tok_s: tok_s,
-          phase: active[:phase], park: active[:park], cached_tokens: active[:prefill_base]
+          output_pieces: active[:output_pieces], tok_s: live_tok_s(active, now),
+          phase: active[:phase], park: active[:park], cached_tokens: active[:prefill_base],
+          predicted_n: active[:predicted_n], predicted_ms: active[:predicted_ms]
         }
+      end
+
+      # Additive `active` view row (Phase 13): exactly ACTIVE_KEYS, fresh hash,
+      # bounded by IN_FLIGHT_LIMIT via @queue. No internal fields leak.
+      def active_row(entry, now)
+        {
+          id: entry[:id], state: entry[:state], phase: entry[:phase],
+          progressing: entry[:progressing] == true,
+          elapsed_s: (now - entry[:started_at]).round(3),
+          prompt_tokens: entry[:prompt_tokens],
+          prompt_processed: entry[:processed], prompt_total: entry[:total],
+          max_output_tokens: entry[:max_output_tokens],
+          output_pieces: entry[:output_pieces],
+          park: entry[:park], cached_tokens: entry[:prefill_base],
+          tok_s: live_tok_s(entry, now),
+          predicted_n: entry[:predicted_n], predicted_ms: entry[:predicted_ms]
+        }
+      end
+
+      # tok/s shared by build_live and active_row: decode -> nil (rate arrives
+      # with :finish); prefill with a baseline -> fresh rate; else 0.0.
+      def live_tok_s(entry, now)
+        if entry[:state] == 'decode'
+          nil
+        elsif entry[:prefill_t0] && now > entry[:prefill_t0]
+          ((entry[:processed] - entry[:prefill_base]) / (now - entry[:prefill_t0])).round(2)
+        else
+          0.0
+        end
       end
 
       def compute_stats(entries)
