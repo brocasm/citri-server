@@ -2,7 +2,6 @@
 // 'light' renders dark (PO directive — no prefers-color-scheme fallback).
 
 export const THEME_KEY = 'citri-dashboard-theme';
-export const DROPS_KEY = 'citri-dashboard.drops.enabled';
 
 function storage() {
   try {
@@ -33,25 +32,4 @@ export function setTheme(theme) {
   }
   if (typeof document !== 'undefined') document.documentElement.dataset.theme = next;
   return next;
-}
-
-export function dropsEnabled() {
-  const s = storage();
-  let stored = null;
-  try {
-    stored = s ? s.getItem(DROPS_KEY) : null;
-  } catch {
-    stored = null;
-  }
-  return stored !== 'false'; // default true; any other value = true
-}
-
-export function setDrops(enabled) {
-  const s = storage();
-  try {
-    if (s) s.setItem(DROPS_KEY, enabled ? 'true' : 'false');
-  } catch {
-    /* non-persistent is fine */
-  }
-  return enabled;
 }

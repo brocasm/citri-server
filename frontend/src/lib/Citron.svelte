@@ -6,13 +6,10 @@
     ariaLabel = 'idle 0%',
     ariaNow = '0',
     ariaValuetext = null,
-    phaseColor = 'var(--muted)',
-    dropsActive = false
+    phaseColor = 'var(--muted)'
   } = $props();
 
   const levelTransform = $derived(`translate(0,${300 - (195 * pct) / 100})`);
-  const flakeState = $derived(dropsActive ? 'running' : 'paused');
-  const flakeVisibility = $derived(dropsActive ? 'visible' : 'hidden');
   // Six-arm snowflake: 3 crossing strokes (0°, 60°, 120°) + branch ticks on
   // the vertical arm.
   const FLAKE_PATH = 'M0 -10 L0 10 M-8.66 -5 L8.66 5 M8.66 -5 L-8.66 5 M-3 -6.5 L0 -4.5 3 -6.5 M-3 6.5 L0 4.5 3 6.5';
@@ -45,7 +42,9 @@
   <path d="M258 160 C272 142 296 130 322 126" class="shine" />
   <path d="M338 112 C338 92 362 82 388 86 C382 106 362 116 338 112 Z" class="leaf" />
   <path d="M338 112 C350 104 364 96 380 90" class="vein" />
-  <g id="flakes-group" style={`--flake-state: ${flakeState}; visibility: ${flakeVisibility};`}>
+  <!-- PO (2027-01-01): snowflakes replaced the juice drops permanently —
+       always animated, independent of busy / cold-cache state. -->
+  <g id="flakes-group">
     <g transform="translate(305,286)">
       <path class="flake" d={FLAKE_PATH} style="animation-delay: 0s;" />
     </g>
@@ -79,7 +78,6 @@
     fill: none; stroke: var(--info); stroke-width: 1.4; stroke-linecap: round;
     transform-origin: 0 0; opacity: 0;
     animation: sf 1.5s infinite;
-    animation-play-state: var(--flake-state, paused);
   }
   @keyframes sf {
     0% { transform: translateY(0) translateX(0) rotate(0deg) scale(0.6); opacity: 0; animation-timing-function: ease-out; }
@@ -90,7 +88,8 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .lemon .wv1, .lemon .wv2, .lemon .flake { animation: none; }
-    .lemon .flake { opacity: 0; }
+    /* Permanent decoration: reduced motion gets a static flake, not nothing. */
+    .lemon .flake { opacity: 0.35; }
     .lemon .level { transition: none; }
   }
 </style>

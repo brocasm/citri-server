@@ -36,6 +36,16 @@ test('Citron animation shows falling snowflakes, not drops', () => {
   assert.doesNotMatch(citron, /\.lemon \.drop/);
   assert.doesNotMatch(citron, /class="rip"/);
   assert.doesNotMatch(citron, /\.lemon \.rip/);
-  // Same running/paused wiring as the drops had.
-  assert.match(citron, /--flake-state/);
+  // PO (2027-01-01): snowflakes are a permanent ambient animation — they are
+  // NOT gated by dropsActive / busy / cold cache. No conditional state var,
+  // no visibility toggle: the flake keyframes always run.
+  assert.doesNotMatch(citron, /dropsActive/);
+  assert.doesNotMatch(citron, /--flake-state/);
+  assert.match(citron, /animation: sf 1\.5s infinite/);
+});
+
+test('Snowflakes are permanent: LiveView has no dropsActive gate or Juice drops switch', () => {
+  assert.doesNotMatch(liveView, /dropsActive/);
+  assert.doesNotMatch(liveView, /Juice drops/);
+  assert.doesNotMatch(liveView, /drops-control/);
 });

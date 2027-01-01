@@ -1,5 +1,4 @@
 <script>
-  import { Switch } from 'bits-ui';
   import Citron from './Citron.svelte';
   import Counter from './Counter.svelte';
   import {
@@ -8,7 +7,7 @@
     ramInfo, timeLabel, totalsView, tweenDuration
   } from '#lib/derive.js';
 
-  let { snapshot = null, status = 'connecting', intervalMs = 2000, dropsEnabled = true, onDropsChange = () => {}, queued = null } = $props();
+  let { snapshot = null, status = 'connecting', intervalMs = 2000, queued = null } = $props();
 
   const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -79,7 +78,6 @@
     live && live.state === 'decode' ? 100 :
     live && live.state === 'prefill' && pre.pct !== null ? pre.pct : 0
   );
-  const dropsActive = $derived(dropsEnabled && !!(live && live.busy));
   const liveTokS = $derived(live ? fmt(live.tok_s, 1) : EM_DASH);
   const prefillDenom = $derived(
     live && finite(live.prompt_total) && live.prompt_total > 0 ? fmtInt(live.prompt_total) : EM_DASH
@@ -157,16 +155,6 @@
           {/each}
         </div>
       {/if}
-      <div class="drops-control">
-        <Switch.Root
-          id="drops-switch"
-          class="drops-pill"
-          checked={dropsEnabled}
-          onCheckedChange={onDropsChange}
-          aria-labelledby="drops-label"
-        ><span class="drops-knob"></span></Switch.Root>
-        <span id="drops-label" class="text-muted">Juice drops</span>
-      </div>
     </div>
     <div class="wip-body">
       <div class={activeCold ? 'citri-col wip-frost' : 'citri-col'}>
@@ -176,7 +164,6 @@
           ariaLabel={bar.label}
           ariaValuetext={bar.valuetext}
           {phaseColor}
-          {dropsActive}
         />
         <div class="tok num">{liveTokS} <small>tok/s</small></div>
       </div>

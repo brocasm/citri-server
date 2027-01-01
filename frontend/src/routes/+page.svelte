@@ -3,7 +3,7 @@
   import { Tabs } from 'bits-ui';
   import { createLive } from '#lib/live.svelte.js';
   import { createControls } from '#lib/controls.svelte.js';
-  import { currentTheme, setTheme, dropsEnabled, setDrops } from '#lib/prefs.js';
+  import { currentTheme, setTheme } from '#lib/prefs.js';
   import { EM_DASH, TRANSPORT_LABELS, engineStatus, phaseLabel, timeLabel } from '#lib/derive.js';
   import LiveView from '#lib/LiveView.svelte';
   import RequestsView from '#lib/RequestsView.svelte';
@@ -27,11 +27,9 @@
 
   let tab = $state('live');
   let theme = $state('dark');
-  let drops = $state(true);
 
   onMount(() => {
     theme = currentTheme();
-    drops = dropsEnabled();
     live.start();
     controls.start();
     return () => {
@@ -42,10 +40,6 @@
 
   function toggleTheme() {
     theme = setTheme(theme === 'dark' ? 'light' : 'dark');
-  }
-
-  function onDropsChange(next) {
-    drops = setDrops(next);
   }
 
   const transportLabel = $derived(TRANSPORT_LABELS[live.status] || TRANSPORT_LABELS.connecting);
@@ -100,8 +94,6 @@
           snapshot={live.snapshot}
           status={live.status}
           intervalMs={live.intervalMs}
-          dropsEnabled={drops}
-          onDropsChange={onDropsChange}
           queued={controls.data ? controls.data.queued : null}
         />
       </Tabs.Content>
