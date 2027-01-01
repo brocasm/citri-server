@@ -334,16 +334,18 @@ export function elapsedAnchor(live) {
   return { base: live.elapsed_s, at: Date.now() };
 }
 
-// Decode: tokens; % always —; tok_s null during decode → —.
+// Decode: pieces; % always —; tok_s null during decode → —. The decode counter
+// counts output pieces, not tokens (Phase 13: output_pieces is never presented
+// as a token count).
 export function decodeInfo(live) {
   const pieces = live && isNum(live.output_pieces) ? live.output_pieces : null;
   const tokS = live && isNum(live.tok_s) ? live.tok_s.toFixed(1) : EM_DASH;
   const label = live ? phaseLabel(live.phase) : EM_DASH;
   return {
-    text: `${pieces === null ? EM_DASH : pieces} tokens / ${EM_DASH}`,
+    text: `${pieces === null ? EM_DASH : pieces} pieces / ${EM_DASH}`,
     pct: null,
     tok_s: tokS,
-    aria: `${label}, ${pieces === null ? EM_DASH : pieces} tokens, percentage unavailable`
+    aria: `${label}, ${pieces === null ? EM_DASH : pieces} pieces, percentage unavailable`
   };
 }
 
