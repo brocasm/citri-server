@@ -338,4 +338,55 @@ class SseTest < Minitest::Test
     assert_equal 12, payload['requests'].size
     assert_equal 13, payload['requests_kept']
   end
+
+  # --- Phase 13 (task 13-05): JSON/SSE payload key parity -------------------
+  # Characterization: both /metrics and /metrics/stream call @recorder.snapshot,
+  # so the shapes already match; this test locks that parity.
+
+  # Recursive key-shape comparison: hashes -> canonical {key: shape} map;
+  # arrays -> element shapes (empty -> []); scalars ignored.
+  def key_shape(obj)
+    return [] unless obj.is_a?(Array)
+    return [] if obj.empty?
+    return obj.map { |e| key_shape(e) } unless obj.first.is_a?(Hash)
+
+    obj.each_with_object({}) do |h, acc|
+      h.keys.sort.each { |k| acc[k] = key_shape(h[k]) }
+    end
+  end
+
+  def test_metrics_json_and_sse_snapshot_have_identical_key_shape
+    middleware = Middleware.new(@inner, @engine, keepalive_interval: 15.0)
+
+    # Representative state emitted BEFORE any body runs, so the first SSE
+    # snapshot frame already contains it.
+    @engine.emit(:start, { id: ID, prompt_tokens: 900, limit: 128 })
+    @engine.emit(:progress, { id: ID, processed: 100, total: 900 })
+    @engine.emit(:progress, { id: ID, field: :content, predicted_n: 12, predicted_ms: 340.5 })
+    @engine.emit(:start, { id: 'wait-aaaaaaaaaaaaaaaaaaaa', prompt_tokens: 100, limit: 64 })
+    @engine.emit(:start, { id: 'done-bbbbbbbbbbbbbbbbbbbb', prompt_tokens: 50, limit: 64 })
+    @engine.emit(:finish, { id: 'done-bbbbbbbbbbbbbbbbbbbb', finish: 'stop',
+                            usage: { prompt_tokens: 50, prompt_tokens_details: { cached_tokens: 10 } },
+                            timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
+
+    json = JSON.parse(read_body(middleware.call(env_for('/metrics'))[2]))
+
+    stream = ::FakeStream.new(limit: 2)
+    middleware.call(env_for('/metrics/stream'))[2].call(stream)
+    frame = stream.writes.find { |w| w.start_with?('event: snapshot') }
+    refute_nil frame, 'no snapshot frame written'
+    sse = JSON.parse(frame.lines[1].sub('data: ', '').strip)
+
+    assert_equal TOP_LEVEL_KEYS.map(&:to_sym).sort, json.keys.map(&:to_sym).sort
+    assert_equal TOP_LEVEL_KEYS.map(&:to_sym).sort, sse.keys.map(&:to_sym).sort
+    assert_equal key_shape(json.except('time', 'system')), key_shape(sse.except('time', 'system'))
+    assert_equal key_shape(json['system']), key_shape(sse['system'])
+
+    assert_kind_of Array, json['active']
+    assert_kind_of Array, sse['active']
+    assert_equal ACTIVE_KEYS.map(&:to_s).sort, json['active'].first.keys.sort
+    assert_equal ACTIVE_KEYS.map(&:to_s).sort, sse['active'].first.keys.sort
+    assert_equal LIVE_KEYS.map(&:to_s).sort, json['live'].keys.sort
+    assert_equal LIVE_KEYS.map(&:to_s).sort, sse['live'].keys.sort
+  end
 end
