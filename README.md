@@ -271,18 +271,31 @@ sudo systemctl restart citri-server
 ### Wire schema (summary)
 
 `GET /metrics` returns one JSON object with top-level keys `engine`, `live`,
-`requests`, `requests_kept`, `totals`, `stats`, `finish_counts`, `time`:
+`active`, `requests`, `requests_kept`, `totals`, `stats`, `finish_counts`,
+`time`, `system`, `info`:
 
 - `engine`: `{model, max_context, images}` envelope read from the engine.
-- `live`: current request state (`state`, `busy`, `id`, `elapsed_s`,
-  `prompt_tokens`, `prompt_processed`, `prompt_total`, `max_output_tokens`,
-  `output_pieces`, `tok_s`, `phase`, `park`).
+- `live`: the last genuinely progressing request (`state`, `busy`, `id`,
+  `elapsed_s`, `prompt_tokens`, `prompt_processed`, `prompt_total`,
+  `max_output_tokens`, `output_pieces`, `tok_s`, `phase`, `park`,
+  `cached_tokens`, `predicted_n`, `predicted_ms`) — never a pre-progress or
+  queued request; idle when no request has progressed yet. `cached_tokens`
+  may be `null` (unobserved), `predicted_n`/`predicted_ms` are set only by
+  decode progress fields.
+- `active`: bounded list (max 64) of in-flight requests in arrival order, each
+  with `id, state, phase, progressing, elapsed_s, prompt_tokens,
+  prompt_processed, prompt_total, max_output_tokens, output_pieces, tok_s,
+  park, cached_tokens, predicted_n, predicted_ms`; `progressing` is `false`
+  until the request's first `:progress`.
 - `requests`: recent finished entries (default newest 12), each with exactly
   `id, time, duration_s, finish, prompt_tokens, cached_tokens, output_tokens,
   prompt_ms, decode_ms, prefill_tok_s, decode_tok_s, error_class,
   drafts_offered, drafts_accepted, cache_key, conversation_id, cache_session,
   cache_cause` — the cache-identity keys are `null` until the upstream hook
-  lands.
+  lands; `cached_tokens` is `null` when no cache measurement was observed
+  (never a fabricated `0`); `output_tokens` maps `timings.predicted_n`,
+  `decode_ms` maps `timings.predicted_ms`; `output_pieces` on live/active is a
+  piece count, not a token count.
 - `totals`: cumulative counters, including `cold_cache_total` — the number of
   finished requests with an explicitly observed `cached_tokens == 0` since the
   recorder started (missing cache measurements and interrupted requests are

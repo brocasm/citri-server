@@ -6,6 +6,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+- Recorder snapshot gains an additive `active` list: bounded (max 64) in-flight
+  requests with a `progressing` flag (`false` until the first `:progress`).
+- Live and active views expose `predicted_n`/`predicted_ms`, set only from
+  explicit decode progress fields (valid values only; `null` until observed).
+
+### Changed
+- `live` no longer shows a waiting (pre-progress) request: a request becomes
+  live only after its first `:progress`; the FIFO fallback was removed.
+- `cached_tokens` is `null` when no cache measurement was observed (history and
+  `engine_lost` rows); the cumulative cold-cache counter still only counts an
+  explicitly observed numeric zero.
+- Decode UI copy says "pieces", not "tokens" (output_pieces is a piece count).
+
+### Fixed
+- `:resume` and `:checkpoint` events are consumed safely: no warning, no state
+  change, no finish, and no fabricated cache identity.
+
 ## v0.1.14 — 2026-12-30
 
 ### Added
