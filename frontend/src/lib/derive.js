@@ -180,6 +180,18 @@ export function agg(stats, key, decimals = 1) {
   return fmt(stats[key], decimals);
 }
 
+// Stale-banner age: short seconds since the last snapshot; — when unknown.
+export function fmtAge(seconds) {
+  if (!isNum(seconds) || seconds < 0) return EM_DASH;
+  return `${Math.floor(seconds)}s`;
+}
+
+// WIP idle line: one muted row replacing the empty prefill/decode counters.
+export function idleLine(lastDurationS, ageSec = null) {
+  const last = isNum(lastDurationS) ? `${lastDurationS.toFixed(2)} s` : EM_DASH;
+  return `Idle — last run ${last}${isNum(ageSec) ? ` · ${fmtAge(ageSec)} ago` : ''}`;
+}
+
 export function timeLabel(epochSeconds) {
   if (!isNum(epochSeconds)) return EM_DASH;
   const d = new Date(epochSeconds * 1000);

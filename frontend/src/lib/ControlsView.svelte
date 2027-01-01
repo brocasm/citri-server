@@ -1,5 +1,6 @@
 <script>
   import { Switch } from 'bits-ui';
+  import { focusConfirm, confirmEscape } from '#lib/confirm.js';
   import { ENGINE_STATE_VARIANT, engineState, currentBackend, timeLabel, fmtUptime, EM_DASH, enginePhaseLabel, stepLabel, isTransientPhase } from '#lib/derive.js';
 
   let { controls, engine = null } = $props();
@@ -53,11 +54,7 @@
 
   function openConfirm(kind) {
     confirmKind = kind;
-    // Focus the Confirm button when the panel opens (no autofocus attr).
-    requestAnimationFrame(() => {
-      const el = document.getElementById('controls-confirm-go');
-      if (el) el.focus();
-    });
+    focusConfirm('controls-confirm-go');
   }
 
   function cancelConfirm() {
@@ -65,7 +62,7 @@
   }
 
   function onKeydown(event) {
-    if (event.key === 'Escape' && confirmKind !== null) cancelConfirm();
+    confirmEscape(event, cancelConfirm);
   }
 
   function confirmGo() {

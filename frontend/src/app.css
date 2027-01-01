@@ -243,6 +243,8 @@ html[data-theme="light"] {
     font-size: 13px;
   }
   .wip-row.active { border-color: var(--info); }
+  /* Impeccable P2: idle collapses the empty prefill/decode rows into one line. */
+  .wip-row.idle { border-style: dashed; }
   .wip-row .muted { margin-left: auto; font-size: 11px; }
   .wip-row .timing { margin-left: auto; display: flex; gap: 10px; font-size: 11px; }
   .tok small { font-size: 11px; font-weight: 400; color: var(--muted); }
@@ -254,6 +256,8 @@ html[data-theme="light"] {
   .cum-grid > div { display: flex; flex-direction: column; }
   .cum-grid .value { font-size: 15px; }
   .side-line { color: var(--muted); font-size: 11px; margin: 10px 0 0; }
+  /* Impeccable P1: first-rank KPIs keep .value.main but add the 4px --info rail. */
+  .card.kpi-primary { background: var(--card); border-left: 4px solid var(--info); }
   .finish-line { margin-top: 12px; }
   .finish-line .log-counts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
   .log-counts { color: var(--muted); font-size: 10px; }
@@ -300,6 +304,9 @@ html[data-theme="light"] {
   }
   .state-banner .state-detail { flex: 1; min-width: 220px; font-size: 12px; }
   .state-banner .state-detail small { display: block; color: var(--muted); font-size: 11px; }
+  /* Impeccable P1: transport-status banner rails (warning polling/stale, danger offline). */
+  .state-banner.rail-warning { border-left: 4px solid var(--warning); }
+  .state-banner.rail-danger { border-left: 4px solid var(--danger); }
   /* Inline confirm panel: mirrors the .head 4px left-rail treatment in danger */
   .inline-confirm {
     margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border);
