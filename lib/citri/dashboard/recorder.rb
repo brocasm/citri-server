@@ -177,13 +177,19 @@ module Citri
       def snapshot(all_requests: false, limit: nil)
         now = @monotonic_clock.call
         active = nil
+        active_rows = []
         kept = 0
         entries = nil
         totals = nil
         last_prompt = 0
         @lock.synchronize do
-          queued = @queue.find { |e| e[:id] == @live_id } || @queue.first
+          # `live` is only the tracked entry that emitted :progress (the one
+          # holding the engine slot); a pre-progress/queued request is never
+          # rendered busy (Phase 13: the FIFO fallback was removed).
+          queued = @live_id ? @queue.find { |e| e[:id] == @live_id } : nil
+          queued = nil if queued && !queued[:progressing]
           active = queued && queued.dup
+          active_rows = @queue.map { |e| active_row(e, now) }
           kept = @history.size
           entries = @history.map(&:dup)
           totals = @totals.dup
@@ -206,6 +212,7 @@ module Citri
         {
           engine: @engine_info.dup,
           live: build_live(active, last_prompt, now),
+          active: active_rows,
           requests: requests,
           requests_kept: kept,
           totals: totals,
@@ -251,7 +258,8 @@ module Citri
           prefill_t0: nil, prefill_base: nil, output_pieces: 0,
           park: opt_int(fields, :cache_session),
           cache_key: opt_string(fields, :cache_key),
-          conversation_id: opt_string(fields, :conversation_id)
+          conversation_id: opt_string(fields, :conversation_id),
+          progressing: false
         }
       end
 
@@ -264,8 +272,10 @@ module Citri
         return unless entry
 
         # :progress is the only observer-visible proof the request holds the
-        # engine slot, so it becomes the live request.
+        # engine slot, so it becomes the live request; the first accepted
+        # :progress also marks progression (never flips back).
         @live_id = short_id
+        entry[:progressing] = true
 
         if fields.key?(:field)
           entry[:state] = 'decode'
@@ -403,22 +413,43 @@ module Citri
       def build_live(active, last_prompt, now)
         return IDLE_LIVE.merge(prompt_tokens: last_prompt) unless active
 
-        tok_s = if active[:state] == 'decode'
-                  nil
-                elsif active[:prefill_t0] && now > active[:prefill_t0]
-                  ((active[:processed] - active[:prefill_base]) / (now - active[:prefill_t0])).round(2)
-                else
-                  0.0
-                end
         {
           state: active[:state], busy: true, id: active[:id],
           elapsed_s: (now - active[:started_at]).round(3),
           prompt_tokens: active[:prompt_tokens],
           prompt_processed: active[:processed], prompt_total: active[:total],
           max_output_tokens: active[:max_output_tokens],
-          output_pieces: active[:output_pieces], tok_s: tok_s,
+          output_pieces: active[:output_pieces], tok_s: live_tok_s(active, now),
           phase: active[:phase], park: active[:park], cached_tokens: active[:prefill_base]
         }
+      end
+
+      # Additive `active` view row (Phase 13): exactly ACTIVE_KEYS, fresh hash,
+      # bounded by IN_FLIGHT_LIMIT via @queue. No internal fields leak.
+      def active_row(entry, now)
+        {
+          id: entry[:id], state: entry[:state], phase: entry[:phase],
+          progressing: entry[:progressing] == true,
+          elapsed_s: (now - entry[:started_at]).round(3),
+          prompt_tokens: entry[:prompt_tokens],
+          prompt_processed: entry[:processed], prompt_total: entry[:total],
+          max_output_tokens: entry[:max_output_tokens],
+          output_pieces: entry[:output_pieces],
+          park: entry[:park], cached_tokens: entry[:prefill_base],
+          tok_s: live_tok_s(entry, now)
+        }
+      end
+
+      # tok/s shared by build_live and active_row: decode -> nil (rate arrives
+      # with :finish); prefill with a baseline -> fresh rate; else 0.0.
+      def live_tok_s(entry, now)
+        if entry[:state] == 'decode'
+          nil
+        elsif entry[:prefill_t0] && now > entry[:prefill_t0]
+          ((entry[:processed] - entry[:prefill_base]) / (now - entry[:prefill_t0])).round(2)
+        else
+          0.0
+        end
       end
 
       def compute_stats(entries)

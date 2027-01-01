@@ -33,32 +33,122 @@ class RecorderTest < Minitest::Test
     assert_equal 1, engine.observers.size
   end
 
-  def test_start_sets_live_prefill_state
+  def test_start_without_progress_tracks_active_but_keeps_live_idle
     engine = FakeEngine.new
     mono = FakeClock.new(100.0)
     rec = Recorder.new(engine, monotonic_clock: -> { mono.call })
     engine.emit(:start, { id: ID_A, prompt_tokens: 1234, limit: 512 })
 
-    live = rec.snapshot[:live]
-    assert_equal 'prefill', live[:state]
-    assert_equal true, live[:busy]
-    assert_equal ID_A, live[:id]
-    assert_equal 1234, live[:prompt_tokens]
-    assert_equal 0, live[:prompt_processed]
-    assert_equal 1234, live[:prompt_total]
-    assert_equal 512, live[:max_output_tokens]
-    assert_equal 0, live[:output_pieces]
-    assert_equal 0.0, live[:tok_s]
-    assert_equal 'prefill', live[:phase]
+    snap = rec.snapshot
+    live = snap[:live]
+    assert_equal 'idle', live[:state]
+    assert_equal false, live[:busy]
+    assert_nil live[:id]
+    assert_equal 0, live[:prompt_tokens]
+    assert_equal 0.0, live[:elapsed_s]
+    assert_nil live[:max_output_tokens]
     assert_nil live[:park]
     assert_nil live[:cached_tokens]
-    assert_equal 0.0, live[:elapsed_s]
+
+    assert_equal 1, snap[:active].size
+    row = snap[:active].first
+    assert_equal ACTIVE_KEYS, row.keys.sort
+    assert_equal ID_A, row[:id]
+    assert_equal 'prefill', row[:state]
+    assert_equal 'prefill', row[:phase]
+    assert_equal false, row[:progressing]
+    assert_equal 1234, row[:prompt_tokens]
+    assert_equal 0, row[:prompt_processed]
+    assert_equal 1234, row[:prompt_total]
+    assert_equal 512, row[:max_output_tokens]
+    assert_equal 0, row[:output_pieces]
+    assert_equal 0.0, row[:tok_s]
+    assert_nil row[:park]
+    assert_nil row[:cached_tokens]
+    assert_equal 0.0, row[:elapsed_s]
 
     mono.advance(1.5)
-    live = rec.snapshot[:live]
-    assert_in_delta 1.5, live[:elapsed_s], 0.001
-    assert_equal true, live[:busy]
+    snap = rec.snapshot
+    assert_in_delta 1.5, snap[:active].first[:elapsed_s], 0.001
+    assert_equal 'idle', snap[:live][:state]
+    assert_equal false, snap[:live][:busy]
   end
+
+  def test_waiting_request_never_becomes_live_before_first_progress
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+    engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+    engine.emit(:progress, { id: ID_A, processed: 50, total: 100 })
+
+    snap = rec.snapshot
+    assert_equal ID_A, snap[:live][:id]
+    assert_equal [ID_A, ID_B], snap[:active].map { |r| r[:id] }
+    assert_equal true, snap[:active][0][:progressing]
+    assert_equal false, snap[:active][1][:progressing]
+
+    engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
+                           timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
+    snap = rec.snapshot
+    assert_equal 'idle', snap[:live][:state]
+    assert_nil snap[:live][:id]
+    assert_equal [ID_B], snap[:active].map { |r| r[:id] }
+    assert_equal false, snap[:active].first[:progressing]
+
+    engine.emit(:finish, { id: ID_B, finish: 'stop', usage: { prompt_tokens: 200 },
+                           timings: { predicted_n: 7, prompt_ms: 15.0, predicted_ms: 30.0 } })
+    snap = rec.snapshot
+    assert_equal [], snap[:active]
+    assert_equal 'idle', snap[:live][:state]
+  end
+
+  def test_interleaved_progress_moves_live_to_last_progressing_request
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+    engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+
+    engine.emit(:progress, { id: ID_A, processed: 50, total: 100 })
+    assert_equal ID_A, rec.snapshot[:live][:id]
+
+    engine.emit(:progress, { id: ID_B, processed: 50, total: 200 })
+    assert_equal ID_B, rec.snapshot[:live][:id]
+
+    engine.emit(:progress, { id: ID_A, processed: 60, total: 100 })
+    snap = rec.snapshot
+    assert_equal ID_A, snap[:live][:id]
+    assert_equal [ID_A, ID_B], snap[:active].map { |r| r[:id] }
+    assert_equal true, snap[:active][0][:progressing]
+    assert_equal true, snap[:active][1][:progressing]
+  end
+
+  def test_bounded_active_matches_in_flight_bound_and_is_copied
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+
+    quiet do
+      (Recorder::IN_FLIGHT_LIMIT + 40).times do |i|
+        engine.emit(:start, { id: "cmpl-#{i}", prompt_tokens: 10 + i, limit: 8 })
+      end
+    end
+
+    snap = rec.snapshot
+    assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:active].size
+    snap[:active].each { |row| assert_equal false, row[:progressing] }
+    assert_equal 'idle', snap[:live][:state]
+
+    snap[:active].first[:state] = 'tampered'
+    snap[:active].clear
+    fresh = rec.snapshot
+    assert_equal 'prefill', fresh[:active].first[:state]
+    assert_equal Recorder::IN_FLIGHT_LIMIT, fresh[:active].size
+  end
+
+  # Phase 13: :start alone no longer marks a request live — it is tracked in
+  # `active` with progressing false, and `live` stays idle until the first
+  # :progress. The old test_start_sets_live_prefill_state asserted the removed
+  # FIFO fallback and is replaced by test_start_without_progress_tracks_active_
+  # but_keeps_live_idle above.
 
   def test_prefill_progress_uses_first_report_as_baseline
     engine = FakeEngine.new
@@ -148,7 +238,7 @@ class RecorderTest < Minitest::Test
     })
 
     snap = rec.snapshot
-    assert_equal TOP_LEVEL_KEYS, snap.keys
+    assert_equal TOP_LEVEL_KEYS, snap.keys.sort
     entry = snap[:requests].first
     assert_equal ENTRY_KEYS, entry.keys.sort
     assert_equal ID_A, entry[:id]
@@ -310,8 +400,10 @@ class RecorderTest < Minitest::Test
       engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
       engine.emit(:progress, { id: ID_B, processed: 5, total: 10 })
       live = rec.snapshot[:live]
-      assert_equal ID_A, live[:id]
-      assert_equal 0, live[:prompt_processed]
+      assert_equal 'idle', live[:state]
+      assert_nil live[:id]
+      assert_equal [ID_A], rec.snapshot[:active].map { |r| r[:id] }
+      assert_equal false, rec.snapshot[:active].first[:progressing]
 
       engine.emit(:finish, { id: ID_A, finish: 'stop' })
       engine.emit(:finish, { id: ID_A, finish: 'stop' })
@@ -370,11 +462,14 @@ class RecorderTest < Minitest::Test
       engine.emit(:finish, { id: ID_A, finish: 'stop', usage: { prompt_tokens: 100 },
                              timings: { predicted_n: 5, prompt_ms: 10.0, predicted_ms: 20.0 } })
       live = rec.snapshot[:live]
-      assert_equal ID_B, live[:id]
-      assert_equal 'prefill', live[:state]
+      assert_equal 'idle', live[:state]
+      assert_nil live[:id]
+      assert_equal [ID_B], rec.snapshot[:active].map { |r| r[:id] }
+      assert_equal false, rec.snapshot[:active].first[:progressing]
 
       engine.emit(:finish, { id: ID_B, finish: 'stop', usage: { prompt_tokens: 200 },
                              timings: { predicted_n: 7, prompt_ms: 15.0, predicted_ms: 30.0 } })
+      assert_equal [], rec.snapshot[:active]
     end
 
     snap = rec.snapshot
@@ -451,8 +546,14 @@ class RecorderTest < Minitest::Test
         engine.emit(:start, { id: 'cmpl-dup', prompt_tokens: 10 + i, limit: 8 })
       end
 
-      # Bounded pool => the live entry is still the progressing one.
-      assert_equal 'cmpl-dup', rec.snapshot[:live][:id]
+      # Bounded pool: the FIFO fallback evicted the progressing entry, so the
+      # remaining same-id entries are all waiting (progressing false) and live
+      # stays idle (Phase 13: a pre-progress request is never rendered busy).
+      snap = rec.snapshot
+      assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:active].size
+      snap[:active].each { |row| assert_equal false, row[:progressing] }
+      assert_equal 'idle', snap[:live][:state]
+      assert_nil snap[:live][:id]
       rec.close
       snap = rec.snapshot
       # Bounded pool => close flushes exactly IN_FLIGHT_LIMIT engine_lost entries.
@@ -747,10 +848,14 @@ class RecorderTest < Minitest::Test
       })
       sanitized_id = 'id' + ('y' * 254)
       live = rec.snapshot[:live]
-      assert_equal sanitized_id, live[:id]
-      assert_operator live[:id].bytesize, :<=, 256
-      assert_equal 0, live[:prompt_tokens]
-      assert_nil live[:max_output_tokens]
+      assert_equal 'idle', live[:state]
+      assert_nil live[:id]
+      row = rec.snapshot[:active].first
+      assert_equal sanitized_id, row[:id]
+      assert_operator row[:id].bytesize, :<=, 256
+      assert_equal 0, row[:prompt_tokens]
+      assert_nil row[:max_output_tokens]
+      assert_equal false, row[:progressing]
 
       engine.emit(:progress, { id: sanitized_id, processed: 'abc', total: Float::NAN })
       live = rec.snapshot[:live]
@@ -783,8 +888,8 @@ class RecorderTest < Minitest::Test
       assert_equal 0, rec.snapshot[:live][:prompt_tokens]
 
       engine.emit(:start, { id: String.new("abc\xff", encoding: Encoding::ASCII_8BIT).force_encoding('UTF-8'), prompt_tokens: 5, limit: 8 })
-      # No :progress yet: live falls back to the oldest queued request ('inf');
-      # a :progress for 'abc' disambiguates the live request (report §b).
+      # no :progress yet: live stays idle; the request sits in active with
+      # progressing false; a :progress for 'abc' disambiguates the live request.
       engine.emit(:progress, { id: 'abc', processed: 1, total: 5 })
       live = rec.snapshot[:live]
       assert_equal 'abc', live[:id]

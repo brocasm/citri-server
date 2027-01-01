@@ -248,7 +248,9 @@ class SseTest < Minitest::Test
       finished.push(true)
     end
     assert finished.pop(timeout: 2), 'observer/snapshot blocked by slow subscriber'
-    assert_equal 'prefill', snapshot[:live][:state]
+    assert_equal 'idle', snapshot[:live][:state]
+    assert_equal 'prefill', snapshot[:active].first[:state]
+    assert_equal false, snapshot[:active].first[:progressing]
     assert emit_thread.join(2), 'emit thread hung'
 
     gate.push(:release)
