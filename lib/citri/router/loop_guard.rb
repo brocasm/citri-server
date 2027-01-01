@@ -9,6 +9,11 @@ module Citri
     # all relay behavior and the ingress/egress instances own bounded windows.
     module LoopGuard
       LOOP_MESSAGE = '[loop-guard] Détection de requêtes similaires répétées. Pensez à varier votre approche.'
+      # Issue #31: only the current turn's user message(s) + the most recent
+      # assistant message feed the fingerprint. System prompts, re-injected
+      # history and tool results are near-identical across turns and would
+      # dominate Jaccard — the false-positive source.
+      TURN_ROLES = %w[user assistant].freeze
       Stopped = Class.new(StandardError)
       TOOL_WINDOW = 10
       TOOL_REPS = 3
@@ -29,15 +34,27 @@ module Citri
           @threshold = threshold.to_i
           @similarity = similarity.to_f
           @window = []
+          @state = 'idle'
+          @triggered = false
         end
 
         def fingerprint(body)
           parsed = JSON.parse(body)
           return nil unless parsed.is_a?(Hash) && parsed['messages'].is_a?(Array)
 
-          text = parsed['messages'].filter_map do |message|
-            next unless message.is_a?(Hash)
-
+          messages = parsed['messages'].select { |message| message.is_a?(Hash) && TURN_ROLES.include?(message['role']) }
+          # Current turn = the last user message plus the most recent assistant
+          # message before it (and any assistant output after it). Everything
+          # older is re-injected history — near-identical across turns, and the
+          # false-positive source (issue #31).
+          last_user = messages.rindex { |message| message['role'] == 'user' }
+          if last_user.nil?
+            messages = []
+          else
+            start = last_user.positive? && messages[last_user - 1]['role'] == 'assistant' ? last_user - 1 : last_user
+            messages = messages[start..]
+          end
+          text = messages.filter_map do |message|
             content = message['content']
             case content
             when String then content
@@ -58,9 +75,29 @@ module Citri
           guarded = similars + 1 >= @threshold
           @window << current
           @window.shift while @window.size > @threshold
+          if guarded
+            # Issue #31: "triggered once fired" — latch; only reset clears it.
+            @state = 'triggered'
+            @triggered = true
+          elsif @triggered
+            nil # latched: a differing turn does not walk the state down
+          else
+            @state = similars.positive? ? 'warning' : 'idle'
+          end
           guarded
         rescue StandardError
           false
+        end
+
+        # :idle | :warning | :triggered — warning = monitored, similarity
+        # rising, not yet triggered. Issue #31.
+        def state
+          @state || 'idle'
+        end
+
+        # Which detector owns this state — 'ingress' or 'egress' (issue #31).
+        def mode
+          'ingress'
         end
 
         def annotate(body)
@@ -75,6 +112,8 @@ module Citri
 
         def reset
           @window.clear
+          @state = 'idle'
+          @triggered = false
         end
       end
 
@@ -108,6 +147,25 @@ module Citri
           @text_tokens.clear
           @tool_calls.clear
           @stopped = false
+        end
+
+        # :idle | :triggered for egress (no intermediate warning state: the
+        # detectors only trip). Issue #31.
+        def state
+          @stopped ? 'triggered' : 'idle'
+        end
+
+        # Issue #31 observability: the router keeps one detector for the
+        # /control/status payload; per-request detectors report their stop
+        # back here so the state is observable (finding 1).
+        def mark_stopped
+          @stopped = true
+          nil
+        end
+
+        # Which detector owns this state — 'ingress' or 'egress' (issue #31).
+        def mode
+          'egress'
         end
 
         private
@@ -204,9 +262,10 @@ module Citri
       end
 
       class LoopGuardSink
-        def initialize(out, detector)
+        def initialize(out, detector, observer = nil)
           @out = out
           @detector = detector
+          @observer = observer
           @stopped = false
         end
 
@@ -220,6 +279,10 @@ module Citri
           end
           return @out.write(chunk) unless stopped
 
+          # Issue #31 finding 1: report the stop to the router-level detector
+          # so /control/status can observe it (the per-request detector owns
+          # the stream; the instance detector is only the observable).
+          @observer&.mark_stopped
           @out.write("data: #{JSON.generate('choices' => [{ 'delta' => {}, 'finish_reason' => 'stop' }])}\n\n")
           @out.write("data: [DONE]\n\n")
           @stopped = true
