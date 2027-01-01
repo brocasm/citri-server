@@ -3,18 +3,18 @@ gsd_state_version: "1.0"
 milestone: v1.0
 milestone_name: Live dashboard
 status: executing
-last_updated: "2027-01-01T11:10:34.293Z"
-state_head: 99c821a00fd5b9d50188520fbbf9b51eb56b9ea6
+last_updated: "2027-01-01T12:30:00.000Z"
+state_head: c341da9
 progress:
-  total_phases: 11
-  completed_phases: 6
-  total_plans: 1
-  completed_plans: 0
-last_activity: 2026-12-29
-current_phase: 11
-current_phase_name: Auto-update workflow
-stopped_at: Executing 11-PLAN.md on fix/auto-update-workflow (executor running)
-last_activity_desc: Phase 11 planning artifacts created; executor running
+  total_phases: 16
+  completed_phases: 7
+  total_plans: 2
+  completed_plans: 1
+last_activity: 2027-01-01
+current_phase: 14
+current_phase_name: Loop guard attribution + fragmented egress
+stopped_at: Phase 13 merged on dev (c341da9); Phase 14 planning starting on feat/phase14-loop-guard
+last_activity_desc: Phase 13 recorder/live-contract merged on dev; Phase 14 planning dispatch
 ---
 
 # STATE.md — citri-dashboard
@@ -73,3 +73,15 @@ last_activity_desc: Phase 11 planning artifacts created; executor running
   frontend error codes, CHANGELOG, TDD tests.
 - Planner made no production code changes; no push/PR/merge. Release/deploy
   remains PO gate.
+
+## Phase 13 — Recorder/live contract (Completed 2027-01-01)
+- Merged on dev (c341da9, merge of feat/recorder-live-contract @ 97f83cf + dev reconciliation).
+- Plan 13-PLAN.md checked (PASSED after 1 revision), executed TDD, reviewed (APPROVE WITH NOTES, WARNING fixed 67e9a8a).
+- Independent verification: recorder 56 runs/676 assertions, sse 14/90, router 88/459, router_loop_guard 11/65 — all green on merged tree (Docker ruby:3.3).
+- CHANGELOG conflict resolved (Unreleased entries kept above v0.1.15). Worktree + branch cleaned.
+
+## Phase 14 — Loop guard attribution + fragmented egress (Planning 2027-01-01)
+- Scope from PR #30 audit: request-ID correlation for loop-guard badges (R-63),
+  honest annotation scope for buffered completions (R-64), egress carry buffer for
+  fragmented SSE/JSON frames (R-65). Context: .planning/phases/14-loop-guard-attribution/14-CONTEXT.md.
+- Worktree: .worktrees/phase14-loop-guard on feat/phase14-loop-guard (base c341da9).
