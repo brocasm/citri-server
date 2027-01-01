@@ -66,7 +66,7 @@ Steps:
    `lib/citri/dashboard/build/` must stay untracked; the CI workflow fails the
    build if `git ls-files lib/citri/dashboard/build` returns anything.
 
-5. Confirm the checkout works by running both test suites:
+5. Confirm the checkout works by running the Ruby and frontend test suites:
 
    ```bash
    rake test                      # Ruby, from the repository root
