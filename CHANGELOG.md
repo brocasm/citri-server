@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `:resume` and `:checkpoint` events are consumed safely: no warning, no state
   change, no finish, and no fabricated cache identity.
 
+## v0.1.15 — 2027-01-01
+
 ## v0.1.14 — 2026-12-30
 
 ### Added

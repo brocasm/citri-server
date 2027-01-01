@@ -40,6 +40,75 @@ class RouterLoopGuardTest < Minitest::Test
     refute ingress.check('not json')
   end
 
+  def test_ingress_fingerprint_ignores_system_and_tool_messages
+    ingress = LoopGuard::Ingress.new(threshold: 3, similarity: 0.9)
+    history = Array.new(40) { |i| "context item #{i}" }.join(' ')
+    system = 'You are a helpful assistant with a long static system prompt.'
+    turn = lambda do |user_text|
+      JSON.generate(model: 'muse', messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: history },
+        { role: 'assistant', content: 'Earlier assistant reply, re-injected every turn.' },
+        { role: 'user', content: user_text },
+        { role: 'tool', content: 'Tool result that repeats across turns.' }
+      ])
+    end
+    # Same user turn repeated: must guard (the detector still works).
+    2.times { refute ingress.check(turn.call('What is the capital of France?')) }
+    assert ingress.check(turn.call('What is the capital of France?'))
+
+    # Issue #31 false positive: near-identical history/system across turns,
+    # but the user message differs. Turn-scoped fingerprinting must NOT guard.
+    ingress.reset
+    2.times { refute ingress.check(turn.call('What is the capital of France?')) }
+    refute ingress.check(turn.call('Summarize the weather report for tomorrow')), 'near-identical context is not a loop'
+    assert_equal 'idle', ingress.state, 'differing user turns must not fill the window'
+  end
+
+  def test_ingress_reports_idle_warning_and_triggered_per_mode
+    ingress = LoopGuard::Ingress.new(threshold: 3, similarity: 0.9)
+    assert_equal 'idle', ingress.state
+    refute ingress.check(body)
+    assert_equal 'idle', ingress.state, 'first occurrence: no similar in window yet'
+    refute ingress.check(body)
+    assert_equal 'warning', ingress.state, 'one similar in window: monitored, not triggered'
+    assert ingress.check(body)
+    assert_equal 'triggered', ingress.state
+    assert_equal 'ingress', ingress.mode
+    assert_equal 'idle', LoopGuard::Egress.new.state
+    assert_equal 'egress', LoopGuard::Egress.new.mode
+  end
+
+  def test_triggered_state_latches_per_mode
+    ingress = LoopGuard::Ingress.new(threshold: 3, similarity: 0.9)
+    2.times { refute ingress.check(body) }
+    assert ingress.check(body)
+    assert_equal 'triggered', ingress.state, 'threshold reached => triggered'
+    # Issue #31: "triggered once fired" — a differing turn must not walk the
+    # state back down (window shift or differing fingerprint).
+    refute ingress.check(JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'a completely different question' }]))
+    assert_equal 'triggered', ingress.state, 'triggered latches: a differing turn does not downgrade'
+    refute ingress.check(JSON.generate(model: 'muse', messages: [{ role: 'user', content: 'yet another distinct prompt' }]))
+    assert_equal 'triggered', ingress.state, 'still latched after further differing turns'
+
+    egress = LoopGuard::Egress.new
+    assert_equal 'idle', egress.state
+    egress.mark_stopped
+    assert_equal 'triggered', egress.state, 'mark_stopped records the stop (observability wiring, issue #31)'
+    assert_equal :stop, egress.feed(tool_chunk), 'a marked-stopped egress keeps reporting :stop'
+    assert_equal 'triggered', egress.state, 'egress triggered latches too'
+    egress.reset
+    assert_equal 'idle', egress.state, 'reset is the only way back to idle'
+  end
+
+  def test_ingress_with_no_qualifying_turn_message_does_not_guard
+    ingress = LoopGuard::Ingress.new(threshold: 2, similarity: 0.9)
+    system_only = JSON.generate(messages: [{ role: 'system', content: 'static prompt' }])
+    4.times { refute ingress.check(system_only) }
+    assert_equal 'idle', ingress.state, 'no qualifying message => no window entry, never guarded'
+    assert_empty ingress.instance_variable_get(:@window)
+  end
+
   def test_annotate_appends_system_message_and_preserves_other_messages
     ingress = LoopGuard::Ingress.new(threshold: 2, similarity: 0.9)
     original = JSON.parse(body)

@@ -141,6 +141,7 @@ module Citri
           reply = reply.merge('metrics_backend' => metrics_backend,
                               'serving_backend' => serving_backend,
                               'metrics_backend_mismatch' => metrics_backend_mismatch?) if reply.is_a?(Hash)
+          reply = reply.merge('loop_guard' => loop_guard_payload) if reply.is_a?(Hash)
         else # /control/action
           return [405, { 'content-type' => 'text/plain', 'allow' => 'POST' }, ["Method Not Allowed\n"]] unless
             env['REQUEST_METHOD'].to_s == 'POST'
@@ -265,6 +266,17 @@ module Citri
           loop_guard_enabled: @loop_guard_enabled,
           loop_guard_threshold: @loop_guard_threshold,
           loop_guard_similarity: @loop_guard_similarity }
+      end
+
+      # Issue #31: loop-guard state on /control/status — enabled flag plus
+      # per-mode state (idle|warning|triggered). Ingress warning = similar
+      # turns in the window but not yet triggered; egress is idle|triggered.
+      def loop_guard_payload
+        {
+          'enabled' => @loop_guard_enabled,
+          'ingress' => @loop_guard_ingress.state,
+          'egress' => @loop_guard_egress.state
+        }
       end
 
       # Supervisor fine-phase vocabulary (08-01): only these `:state` values
@@ -488,15 +500,16 @@ module Citri
         if body.respond_to?(:call)
           [status, headers, Kernel.proc do |out|
             begin
-              body.call(LoopGuard::LoopGuardSink.new(out, detector))
+              body.call(LoopGuard::LoopGuardSink.new(out, detector, @loop_guard_egress))
             rescue LoopGuard::Stopped
               nil
             end
           end]
         elsif body.is_a?(Array)
-          return result unless detector.feed(body.join) == :stop
-
-          warn('citri-server: loop guard stopped a repeated engine response')
+          if detector.feed(body.join) == :stop
+            warn('citri-server: loop guard stopped a repeated engine response')
+            @loop_guard_egress.mark_stopped
+          end
           result
         else
           result

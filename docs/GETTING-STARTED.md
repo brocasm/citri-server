@@ -14,7 +14,7 @@ and the first commands to run from a clean clone.
 |-------------|---------|------------|
 | Ruby | `>= 3.2` | The gem (`citri-server.gemspec` declares `required_ruby_version = '>= 3.2'`). The documented workflow uses the `ruby:3.3` Docker image instead of a host Ruby install. |
 | Ruby gems | `rack ~> 3.0`, `rackup`, `webrick` | Runtime dependencies (`citri-server.gemspec`). Development also uses `minitest 5.25.5` and `rake`. The test commands install these inside the container. |
-| Node.js | `22.x` | Building and testing the dashboard (`frontend/`). CI pins Node 22 (`.gitea/workflows/ci.yml`); `@sveltejs/kit@3.6.0` declares `>=22.17` and `vite@8.4.5` declares `^20.19.0 || >=22.12.0`. |
+| Node.js | `22.x` | Building and testing the dashboard (`frontend/`). The documented frontend build and test commands use Node 22; `@sveltejs/kit@3.6.0` declares `>=22.17` and `vite@8.4.5` declares `^20.19.0 || >=22.12.0`. |
 | Docker | any recent version | The documented Ruby test path runs the suite in `ruby:3.3`; CI also runs Node work in `node:22`. Optional if you have the matching Ruby/Node versions on the host. |
 | Git | any | Cloning the repository. |
 
@@ -31,11 +31,10 @@ Application configuration is a single file on disk,
 
 ## Installation steps
 
-1. Clone the repository and enter it (the primary remote is Gitea; GitHub is a
-   mirror of `main`):
+1. Clone the public repository and enter it.
 
    ```sh
-   git clone https://gitea.grevire.dev/Grevire/citri-server.git
+   git clone https://github.com/brocasm/citri-server.git
    cd citri-server
    ```
 

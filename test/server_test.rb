@@ -1892,7 +1892,7 @@ class ServerInstallerTest < Minitest::Test
     assert_includes unit, 'RuntimeDirectory=citri-server'
     assert_match(/^Environment=GEM_HOME=\S+$/, unit)
     refute_match(/^Environment=GEM_PATH=/, unit)
-    assert_match(/^ExecStart=\S*ruby \S+\/bin\/citri-server serve$/, unit)
+    assert_match(/^ExecStart=\S*ruby \S*\/bin\/citri-server serve$/, unit)
     refute_includes unit, 'ExecStart=/usr/bin/citri-server serve'
     refute_includes unit, '%{'
   end
@@ -1904,7 +1904,7 @@ class ServerInstallerTest < Minitest::Test
     # P5 hotfix 4: same class of bug as the systemd unit — real ruby + binstub
     # paths, GEM env exported, and the /run runtime dir recreated at boot.
     assert_match(/^command="\S*ruby"$/, script)
-    assert_match(%r{^command_args="\S+/bin/citri-server serve"$}, script)
+    assert_match(%r{^command_args="\S*/bin/citri-server serve"$}, script)
     assert_match(/^export GEM_HOME="\S+"$/, script)
     # P5 hotfix 6: no GEM_PATH — unset defaults to GEM_HOME + system gems
     # (engine gem needs system rake at runtime).

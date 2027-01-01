@@ -17,7 +17,7 @@ dashboard — all on the same port as the API.
   streaming body, coalesced updates <= 10 Hz, 15 s keepalive, `retry: 2000`).
   503 when the subscriber cap (default 8) is reached.
 - `GET /monitor` and `/monitor/*` — static dashboard build shipped in the
-  release gem (rebuilt by CI from `frontend/`) (default `build_root:
+  release gem (rebuilt from `frontend/` before packaging) (default `build_root:
   lib/citri/dashboard/build`; absent build yields 404).
 
 Everything else passes through to `Citri::Server.app` untouched. No
@@ -58,8 +58,10 @@ generated conf instead.
 
 **Per-invocation overrides (`--set`):** `citri-server serve --set KEY=VALUE`
 (repeatable) overrides ANY conf key for that one invocation — all 7 required
-keys plus the 6 optional ones (`CITRI_AUTOUP_BACKENDS`, `CITRI_API_KEY`,
-`CITRI_BUSY_STRICT`, `CITRI_AUTO_SWITCH`, `CITRI_PORT`, `CITRI_CONFIG_DIR`). Precedence:
+keys plus the 11 optional ones (`CITRI_AUTOUP_BACKENDS`, `CITRI_API_KEY`,
+`CITRI_BUSY_STRICT`, `CITRI_AUTO_SWITCH`, `CITRI_PORT`, `CITRI_CONFIG_DIR`,
+`CITRI_VRAM_MAX_USED_MB`, `CITRI_VRAM_WAIT`, `CITRI_LOOP_GUARD_ENABLED`,
+`CITRI_LOOP_GUARD_THRESHOLD`, `CITRI_LOOP_GUARD_SIMILARITY`). Precedence:
 `--set`/`--port` CLI > conf file > defaults. An unknown key errors and lists
 the valid ones; a key given twice via `--set` — the last one wins.
 
@@ -93,8 +95,8 @@ straight to the router supervisor; nothing calls `systemctl` or `sudo`.
 # The rendered unit derives the real ruby + binstub paths, exports GEM_HOME,
 # and creates the RuntimeDirectory for the control socket.
 sudo citri-server install --user deploy \
-  --allowed-host 203.0.113.10,gpu-box.example.com \
-  --dir /home/deploy/citri-server-live \
+  --allowed-host 203.0.113.10,example.com \
+  --dir /home/deploy/citri-server \
   --conf /home/deploy/.config/citri-server/server.conf \
   --service systemd --autoup qwen4,muse
 
@@ -134,8 +136,10 @@ gem install https://github.com/brocasm/citri-server/releases/latest/download/cit
 Version-pinned form (same asset name in every release):
 
 ```sh
-gem install https://github.com/brocasm/citri-server/releases/download/v0.1.0/citri-server.gem
+gem install https://github.com/brocasm/citri-server/releases/download/v0.1.14/citri-server.gem
 ```
+
+The current version is the one published on the [GitHub Releases](https://github.com/brocasm/citri-server/releases) page of `brocasm/citri-server`.
 
 Requires Ruby >= 3.2 and `rack ~> 3.0`. The gem ships the dashboard static
 build; no local Node build step is needed.
@@ -198,13 +202,13 @@ copies them here, never overwriting an edited `.ru`). Runtime config discovery
 reads the `.ru` from this dir, not from `CITRI_DIR/examples`. Optional override:
 `CITRI_CONFIG_DIR` in the conf points elsewhere.
 
-`citri-server install` writes one conf file: seven required keys, then six
+`citri-server install` writes one conf file: seven required keys, then eleven
 optional ones:
 
 ```sh
 CITRI_USER='deploy'
-CITRI_DIR='/home/deploy/citri-server-live'
-CITRI_ALLOWED_HOST='203.0.113.10,gpu-box.example.com'
+CITRI_DIR='/home/deploy/citri-server'
+CITRI_ALLOWED_HOST='203.0.113.10,example.com'
 CITRI_PUBLISHER_URL='http://127.0.0.1:8080'
 CITRI_SERVER_SOCKET='/run/citri-server/control.sock'
 CITRI_SERVER_TOKEN_FILE='/home/deploy/.config/citri-server/token'
@@ -215,6 +219,11 @@ CITRI_BUSY_STRICT=''                 # optional: strict busy handling
 CITRI_AUTO_SWITCH=''                 # optional
 CITRI_PORT='8081'                    # optional: listen port (default 8080)
 CITRI_CONFIG_DIR='...'               # optional: config dir (default ~/.config/citri-server)
+CITRI_VRAM_MAX_USED_MB='2048'        # optional: VRAM gate threshold in MB
+CITRI_VRAM_WAIT='120'                # optional: VRAM gate wait, seconds
+CITRI_LOOP_GUARD_ENABLED='true'      # optional: loop-guard switch
+CITRI_LOOP_GUARD_THRESHOLD='15'      # optional: repeated-similar-request threshold
+CITRI_LOOP_GUARD_SIMILARITY='0.9'    # optional: Jaccard similarity cutoff
 ```
 
 | Key | Required | Meaning |
@@ -229,9 +238,17 @@ CITRI_CONFIG_DIR='...'               # optional: config dir (default ~/.config/c
 | `CITRI_AUTOUP_BACKENDS` | no | Comma-separated backends started after the port is up. |
 | `CITRI_API_KEY` | no | Bearer token for every monolith route; empty = routes pass. |
 | `CITRI_BUSY_STRICT` | no | `true` = strict busy handling on `/v1/*`. |
-| `CITRI_AUTO_SWITCH` | no | Reserved. |
+| `CITRI_AUTO_SWITCH` | no | `true` = `/v1/chat/completions` switches to the requested engine instead of serving from the mounted one. |
 | `CITRI_PORT` | no | Listen port (integer 1-65535); default 8080. CLI `--port`/`--set CITRI_PORT=` overrides it. |
 | `CITRI_CONFIG_DIR` | no | Config dir holding `server.conf`, `token`, `config_*.ru`; default `~/.config/citri-server`. |
+| `CITRI_VRAM_MAX_USED_MB` | no | VRAM gate threshold in MB; default 2048. |
+| `CITRI_VRAM_WAIT` | no | Seconds to wait on the VRAM gate; default 120. |
+| `CITRI_LOOP_GUARD_ENABLED` | no | Loop-guard switch; default `true`. |
+| `CITRI_LOOP_GUARD_THRESHOLD` | no | Repeated-similar-request threshold; default 15. |
+| `CITRI_LOOP_GUARD_SIMILARITY` | no | Jaccard similarity cutoff; default 0.9. |
+
+The VRAM and loop-guard keys are hand-edited / runtime-written only — never
+emitted by `install`; see `docs/CONFIGURATION.md` for details.
 
 - **Who writes it:** `citri-server install` only (root, mode 0644). To change
   an installation value, re-run `install` with the new option.
@@ -308,7 +325,7 @@ never drift.
 
 ## Dashboard frontend
 
-The SvelteKit app lives in `frontend/` (private; not published to npm). Its
+The SvelteKit app lives in `frontend/` (not published to npm). Its
 static build is **not committed** (gitignored under
 `lib/citri/dashboard/build/`); `/monitor` answers 404 until you build it.
 The build recipe:
@@ -344,6 +361,14 @@ routes: `GET /__harness/reset`,
 
 ## Development
 
+Guides: `docs/GETTING-STARTED.md`, `docs/DEVELOPMENT.md`, `docs/TESTING.md`,
+`docs/CONFIGURATION.md`, `docs/ARCHITECTURE.md`, and `CONTRIBUTING.md`.
+Clone the public repository:
+
+```sh
+git clone https://github.com/brocasm/citri-server.git
+```
+
 Prerequisite: the Ruby contract tests (`test/dashboard_build_test.rb`,
 `test/proxy_test.rb`, visual harness) read `lib/citri/dashboard/build/`, so
 run the frontend build recipe first (or `cd frontend && npm ci && npm run
@@ -358,33 +383,22 @@ docker run --rm -v "$PWD":/src -w /src ruby:3.3 bash -lc \
 
 ## Release
 
-Merge to `main` **is** the publish authorization: a PO merge produces a public
-release. On every push to `main`, the Gitea Actions release workflow is the
-single release path: it bumps the patch version, promotes `## Unreleased` to
-`## vX.Y.Z — YYYY-MM-DD` in `CHANGELOG.md` in the same `chore(release): vX.Y.Z
-[skip ci]` commit, tags `vX.Y.Z`, and mirrors `main` + the tag to GitHub. It
-builds the frontend and the gem in Docker and publishes the same release notes
-and assets on Gitea and on the GitHub mirror: `citri-server.gem` +
-`SHA256SUMS`. Verify a download with `sha256sum -c SHA256SUMS`. `CHANGELOG.md`
-lives on `dev` and `main`; every PR adds an entry under `## Unreleased` and
-release bodies are promoted from it, never model-generated. GitHub Apps/Actions
-are not involved: GitHub release objects are mirrored via the GitHub API by the
-Gitea workflow. Every push to `main` creates a release; there is no "merge
-without release".
+A push to `main` triggers the repository's release workflow (except commits
+tagged `[skip ci]`). The workflow derives the patch version from
+`max(version.rb, latest tag)`, promotes `## Unreleased` to
+`## vX.Y.Z — YYYY-MM-DD` in `CHANGELOG.md` in the `chore(release): vX.Y.Z
+[skip ci]` commit, tags `vX.Y.Z`, builds the frontend and the gem in Docker,
+and publishes the release notes and assets `citri-server.gem` + `SHA256SUMS`
+on the GitHub Releases of `brocasm/citri-server`, then pushes the gem to
+RubyGems idempotently per version (already-published versions are skipped).
+CI secrets are CI-only and never stored on servers. Verify a download with
+`sha256sum -c SHA256SUMS`. Every PR adds an entry under `## Unreleased`; only
+the release workflow promotes published `CHANGELOG.md` sections.
 
-After the Gitea/GitHub release assets are published, the same workflow pushes
-`citri-server.gem` to RubyGems using the Gitea Actions secret `RUBYGEMS_TOKEN`
-as `GEM_HOST_API_KEY` inside an ephemeral `ruby:3.3` container; the push is
-idempotent per version (already-published versions are skipped) and the token
-is CI-only, never stored on servers. The first merge after the secret exists
-is the RubyGems publish gate — an irreversible public version.
-
-Production (gpu-box) keeps building from source in the `live` checkout —
-`git pull` no longer brings the build, so run the frontend build before
-`gem build` (Node >= 20.19 required on cachyos; R-6):
+A deployment built from source must rebuild the frontend before `gem build`
+(Node >= 20.19 required) and copy the build into `lib/citri/dashboard/build/`:
 
 ```sh
-cd citri-server            # live branch checkout
 cd frontend && npm ci && npm run build
 rm -rf ../lib/citri/dashboard/build && mkdir -p ../lib/citri/dashboard/build
 cp -R build/. ../lib/citri/dashboard/build/
