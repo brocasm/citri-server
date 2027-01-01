@@ -1438,4 +1438,78 @@ class RecorderTest < Minitest::Test
     assert_equal({ 'engine_lost' => 2 }, snap[:finish_counts])
     assert_equal 'idle', snap[:live][:state]
   end
+
+  # --- Phase 13 (task 13-07): close() flush regression ----------------------
+  # Characterization: after 13-01 + 13-02 the contract (active == [], engine_lost
+  # rows with nil cached_tokens, no cold counting) already holds; these tests lock
+  # it and must pass before any further change.
+
+  def test_close_flushes_pending_active_requests_with_unknown_cache
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+    quiet do
+      engine.emit(:start, { id: ID_A, prompt_tokens: 100, limit: 10 })
+      engine.emit(:progress, { id: ID_A, processed: 50, total: 100 })
+      engine.emit(:start, { id: ID_B, prompt_tokens: 200, limit: 20 })
+      engine.emit(:start, { id: 'cmpl-cccccccccccccccccccccccc', prompt_tokens: 300, limit: 30 })
+      rec.close
+    end
+
+    snap = rec.snapshot
+    assert_equal 3, snap[:requests_kept]
+    assert_equal({ 'engine_lost' => 3 }, snap[:finish_counts])
+    assert_equal ['cmpl-cccccccccccccccccccccccc', ID_B, ID_A], snap[:requests].map { |e| e[:id] }
+
+    snap[:requests].each do |entry|
+      assert_equal 'engine_lost', entry[:finish]
+      assert_equal 'EngineLost', entry[:error_class]
+      assert_nil entry[:cached_tokens]
+      assert_equal 0, entry[:output_tokens]
+      assert_in_delta 0.0, entry[:prompt_ms], 0.001
+      assert_in_delta 0.0, entry[:decode_ms], 0.001
+      assert_equal 0, entry[:drafts_offered]
+      assert_equal 0, entry[:drafts_accepted]
+      assert_equal ENTRY_KEYS, entry.keys.sort
+    end
+
+    assert_equal 3, snap[:totals][:requests]
+    assert_equal 0, snap[:totals][:cold_cache_total]
+    assert_equal 0, snap[:totals][:cached_tokens]
+    assert_equal 600, snap[:totals][:prompt_tokens] # 100 + 200 + 300
+
+    assert_equal 'idle', snap[:live][:state]
+    assert_nil snap[:live][:id]
+    assert_equal false, snap[:live][:busy]
+    assert_equal [], snap[:active]
+
+    # Second close is a no-op: no extra rows.
+    quiet { rec.close }
+    snap = rec.snapshot
+    assert_equal 3, snap[:requests_kept]
+
+    # A late :finish for A after close adds nothing (already flushed out).
+    engine.emit(:finish, { id: ID_A, finish: 'stop' })
+    snap = rec.snapshot
+    assert_equal 3, snap[:requests_kept]
+  end
+
+  def test_in_flight_pool_bound_preserved_with_active_tracking
+    engine = FakeEngine.new
+    rec = Recorder.new(engine)
+
+    quiet do
+      (Recorder::IN_FLIGHT_LIMIT + 10).times do |i|
+        engine.emit(:start, { id: "cmpl-#{i}", prompt_tokens: 10 + i, limit: 8 })
+      end
+      engine.emit(:progress, { id: "cmpl-#{Recorder::IN_FLIGHT_LIMIT + 9}", processed: 1, total: 49 })
+      snap = rec.snapshot
+      assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:active].size
+      assert_equal 1, snap[:active].count { |r| r[:progressing] }
+      rec.close
+      snap = rec.snapshot
+      assert_equal Recorder::IN_FLIGHT_LIMIT, snap[:requests_kept]
+      assert_equal({ 'engine_lost' => Recorder::IN_FLIGHT_LIMIT }, snap[:finish_counts])
+      snap[:requests].each { |entry| assert_nil entry[:cached_tokens] }
+    end
+  end
 end
