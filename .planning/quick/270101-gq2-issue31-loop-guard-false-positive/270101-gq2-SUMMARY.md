@@ -78,3 +78,32 @@ see `270101-gq2-REVIEW.md` and `270101-gq2-VERIFICATION.md`.
 - Security pass: no new attack surface (constant annotation message, bounded
   windows, per-request egress detector, no client-crafted cross-request
   effects).
+
+## Review fixes (2027-01-01, commit 270e41d)
+
+PO chose option (a): fix findings 1 + 2 before merge. TDD RED→GREEN again.
+
+- **Finding 1 (critical, egress never observable)**: kept the per-request
+  detector (correct for concurrency); added `Egress#mark_stopped` and an
+  optional `observer` to `LoopGuardSink` — the sink reports a real stream stop
+  to `@loop_guard_egress`, and the non-streaming branch calls
+  `mark_stopped` on detection. `/control/status` now reflects egress triggers
+  driven by real forwarded responses. The masking test (`instance_variable_get`
+  poke) was replaced by `test_control_status_egress_state_reflects_a_real_
+  forwarded_stream_stop` (drives a repeated tool-call SSE stream, asserts
+  `[DONE]` frame + `egress: triggered` on `/control/status`).
+- **Finding 2 (PO decision: LATCH)**: ingress `triggered` now latches — once
+  fired it stays `triggered` until `reset`; differing turns no longer walk the
+  state down. Covered by `test_triggered_state_latches_per_mode` (ingress +
+  egress latch semantics).
+- Adjacent cleanup (review finding 5, ponytail): dropped the two dead `@state`
+  writes in `Egress` (`initialize`/`reset`) — `Egress#state` derives solely
+  from `@stopped`. `mode` methods kept (not in scope).
+- Full suite (Docker ruby:3.3, with the gitignored dashboard build dir present
+  in both worktrees — identical conditions on both sides):
+  - baseline origin/dev: `540 runs, 3181 assertions, 0 failures, 0 errors`
+  - HEAD after fix: `546 runs, 3229 assertions, 0 failures, 0 errors`
+  - +6 runs / +48 assertions = the new passing tests; the 7 failures +
+    4 errors of the earlier runs were purely the missing frontend build
+    asset, not regressions.
+- No push, no PR, no merge, no tag.
