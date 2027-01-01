@@ -192,17 +192,17 @@ html[data-theme="light"] {
   .queue-drop.queued {
     fill: var(--muted); stroke: var(--muted); opacity: 0.55;
   }
-  /* WIP cold-prefill frost: crystalline facets + edge frost creeping inward
-     + slow sheen sweep + frosted rim (replaces the flat blur veil).
+  /* Cold-prefill frost, scoped to the citron enclosure only (PO: the
+     whole-card blur made the WIP card illegible). Crystalline facets + edge
+     frost creeping inward + slow sheen sweep + frosted rim over the well.
      The sheen is frozen off-canvas by the global prefers-reduced-motion rule. */
-  .wip-frost {
+  .citri-col.wip-frost {
     position: relative; overflow: hidden;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 30%, transparent),
                 inset 0 0 26px color-mix(in srgb, var(--info) 10%, transparent);
   }
-  .wip-frost::after {
+  .citri-col.wip-frost::after {
     content: ''; position: absolute; inset: 0; pointer-events: none;
-    backdrop-filter: blur(2px) saturate(1.15);
     background:
       conic-gradient(from 200deg at 16% 12%,
         transparent 0deg 36deg, color-mix(in srgb, var(--info) 13%, transparent) 36deg 62deg,

@@ -144,7 +144,7 @@
 {/if}
 
 <section class="grid pair">
-  <div class={activeCold ? 'card wip-frost' : 'card'}>
+  <div class="card">
     <div class="wip-head">
       <h2>Work in progress</h2>
       {#if live?.loop_guarded === true}<span class="badge warning">{LOOP_GUARD_LABEL}</span>{/if}
@@ -169,7 +169,7 @@
       </div>
     </div>
     <div class="wip-body">
-      <div class="citri-col">
+      <div class={activeCold ? 'citri-col wip-frost' : 'citri-col'}>
         <Citron
           pct={levelPct}
           ariaNow={bar.now}

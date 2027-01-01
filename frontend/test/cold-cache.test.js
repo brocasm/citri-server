@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const liveView = readFileSync(new URL('../src/lib/LiveView.svelte', import.meta.url), 'utf8');
 const appCss = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+const citron = readFileSync(new URL('../src/lib/Citron.svelte', import.meta.url), 'utf8');
 
 test('Cumulative tokens displays one cumulative cold-cache count', () => {
   assert.match(liveView, /const coldCacheTotal = \$derived\(fmtInt\(snapshot\?\.totals\?\.cold_cache_total\)\);/);
@@ -11,15 +12,30 @@ test('Cumulative tokens displays one cumulative cold-cache count', () => {
   assert.doesNotMatch(liveView, /coldCount|cold\.cold|cold\.total| of \$\{cold\.total\} kept/);
 });
 
-test('WIP card frosts only during cold-cache prefill', () => {
+test('WIP card stays fully readable: frost is scoped to the citron enclosure', () => {
   assert.match(liveView, /isColdRow\(live\)/);
   assert.match(liveView, /live && live\.busy && live\.state === 'prefill' && isColdRow\(live\)/);
-  assert.match(liveView, /class=\{activeCold \? 'card wip-frost' : 'card'\}/);
-  // Frost contract: frosted-glass overlay (blur) + themed cold layers that
-  // adapt to both palettes (color-mix on --info), sheen animation, frosted rim.
-  assert.match(appCss, /\.wip-frost::after\s*\{[^}]*backdrop-filter:\s*blur\(2px\) saturate\(1\.15\);/s);
-  assert.match(appCss, /\.wip-frost::after\s*\{[^}]*conic-gradient\(/s);
-  assert.match(appCss, /\.wip-frost::after\s*\{[^}]*color-mix\(in srgb, var\(--info\)[^)]*\)/s);
-  assert.match(appCss, /\.wip-frost\s*\{[^}]*box-shadow:[^}]*color-mix\(in srgb, var\(--info\)/s);
+  // The WIP card itself is never frosted — PO: the whole-card blur made it
+  // illegible. The frost lands on the citron well (citri-col) instead.
+  assert.match(liveView, /class=\{activeCold \? 'citri-col wip-frost' : 'citri-col'\}/);
+  assert.doesNotMatch(liveView, /card wip-frost/);
+  // Frost contract on the enclosure: themed cold layers that adapt to both
+  // palettes (color-mix on --info), sheen animation, frosted rim. No
+  // backdrop blur — the gauge and tok/s under the frost must stay crisp.
+  assert.match(appCss, /\.citri-col\.wip-frost::after\s*\{[^}]*conic-gradient\(/s);
+  assert.match(appCss, /\.citri-col\.wip-frost::after\s*\{[^}]*color-mix\(in srgb, var\(--info\)[^)]*\)/s);
+  assert.doesNotMatch(appCss, /\.wip-frost[^\n]*\{[^}]*backdrop-filter/s);
+  assert.match(appCss, /\.citri-col\.wip-frost\s*\{[^}]*box-shadow:[^}]*color-mix\(in srgb, var\(--info\)/s);
   assert.match(appCss, /@keyframes frost-sheen\s*\{/);
+});
+
+test('Citron animation shows falling snowflakes, not drops', () => {
+  assert.match(citron, /class="flake"/);
+  assert.match(citron, /@keyframes sf\s*\{/);
+  assert.doesNotMatch(citron, /class="drop"/);
+  assert.doesNotMatch(citron, /\.lemon \.drop/);
+  assert.doesNotMatch(citron, /class="rip"/);
+  assert.doesNotMatch(citron, /\.lemon \.rip/);
+  // Same running/paused wiring as the drops had.
+  assert.match(citron, /--flake-state/);
 });
